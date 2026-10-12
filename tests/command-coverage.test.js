@@ -19,6 +19,25 @@ import { metrics } from "../src/commands/metrics.js";
 const cli = path.resolve("src/cli.js");
 const adapterIngest = path.resolve("scripts/coverage-adapter-ingest.js");
 
+test("classification preserves scoped git calls and excludes write-only lookalikes", () => {
+  for (const args of [["-C", "/private/repo", "status", "--short"], ["-c", "color.ui=false", "diff"]]) {
+    assert.equal(classifyExternalCommand(["git", ...args]).replacement, "agentshell exec --compact -- git <original-args...>");
+  }
+  for (const args of [["branch", "new-branch"], ["branch", "-D", "old"], ["branch", "--unset-upstream"]]) {
+    assert.equal(classifyExternalCommand(["git", ...args]).supportedReplacement, false);
+  }
+  assert.equal(classifyExternalCommand(["sed", "-i", "s/a/b/", "file"]).supportedReplacement, false);
+  assert.equal(classifyExternalCommand(["sed", "-n", "1,20p", "file"]).supportedReplacement, true);
+  assert.equal(classifyExternalCommand(["env", "-u", "TOKEN", "MODE=test", "rg", "x"]).executable, "rg");
+  assert.equal(classifyExternalCommand(["command", "--", "rg", "x"]).executable, "rg");
+  assert.equal(classifyExternalCommand(["command", "-v", "rg"]).supportedReplacement, false);
+  assert.equal(classifyExternalCommand(["sudo", "-u", "user", "rg", "x"]).supportedReplacement, false);
+  assert.equal(classifyExternalCommand(["find", ".", "-delete"]).supportedReplacement, false);
+  assert.equal(classifyExternalCommand(["git", "diff", "HEAD~1"]).replacement, "agentshell exec --compact -- git <original-args...>");
+  assert.equal(classifyExternalCommand(["jq", "-e", ".ready", "file.json"]).category, "json-query");
+  assert.equal(classifyExternalCommand(["wc", "-l", "file"]).category, "text-count");
+});
+
 test("external command classification covers common inspection and test fallbacks", () => {
   assert.deepEqual(classifyExternalCommand(["rg", "secret", "."]), {
     ok: true,
@@ -34,7 +53,8 @@ test("external command classification covers common inspection and test fallback
   assert.equal(classifyExternalCommand(["govulncheck", "./..."]).category, "go-security");
   assert.equal(classifyExternalCommand(["golangci-lint", "run"]).supportedReplacement, true);
   assert.equal(classifyExternalCommand(["git", "status", "--short"]).replacement, "agentshell git status --compact");
-  assert.equal(classifyExternalCommand(["curl", "https://example.test"]).supportedReplacement, false);
+  assert.equal(classifyExternalCommand(["curl", "https://example.test"]).supportedReplacement, true);
+  assert.equal(classifyExternalCommand(["curl", "-X", "POST", "https://example.test"]).supportedReplacement, false);
   assert.equal(classifyExternalCommand(["agentshell", "grep", "x"]).ok, false);
 });
 
@@ -44,7 +64,7 @@ test("coverage stores only privacy-safe command families and computes a real den
   appendEvent(root, { command: "verify", ok: true, outputChars: 80, estimatedTokens: 20 });
 
   observeExternalCommand(root, ["rg", "private-token", "/private/workspace"], { source: "Codex Desktop" });
-  observeExternalCommand(root, ["curl", "https://secret.test/api?token=abc"], { source: "Codex Desktop" });
+  observeExternalCommand(root, ["curl", "-X", "POST", "https://secret.test/api?token=abc"], { source: "Codex Desktop" });
 
   const observations = readCommandObservations(root);
   assert.equal(observations.length, 2);

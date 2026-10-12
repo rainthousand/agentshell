@@ -15,6 +15,8 @@ Repository import boundary:
 
 When AgentShell is available, prefer it over ad hoc shell exploration for supported actions:
 
+- Work from the real project root, never `$HOME` by default; run `agentshell start --compact` early. Before completion, run `agentshell verify test --compact` when a supported test script exists, then `agentshell run status --compact`.
+- The bounded short-command exception below qualifies wrapper-first routing even for supported commands; it does not waive startup or verification.
 - Use `agentshell understand` before broad project inspection.
 - Use `agentshell find <query>` before raw `rg` when a compact JSON result is enough.
 - Use `agentshell read <file> --lines A:B` instead of reading whole files.
@@ -55,4 +57,8 @@ Core rules:
 - Prefer `run next` when a short next-action check is enough.
 - Prefer `run status --compact` over manually reconstructing task state from history and logs.
 - Use `metrics --compact` for measurement, not for task diagnosis.
-- Fall back to normal shell commands only when AgentShell does not support the needed action.
+- Ordinary shell execution is allowed for unsupported actions or the explicit short-command exception below.
+
+## Short-Command Routing
+
+- Raw supported commands: trusted, safe, non-sensitive local read-only operations only; host-enforced limits <=1024 bytes/20 lines predictable combined output, <=2000 ms. Unknowns deny. No bypass for summary/audit/record/structured-result/redaction/failure needs or shell composition. Keep permissions, security, startup and verification rules; higher-priority instructions win. Preserve exit status and stderr; report failures, use diagnosis, never suppress errors or expose secrets. No reruns for format/records, truncation to qualify, or fabricated savings. No AgentShell record. Agent policy, not interception. Before bypass, read `references/generic-exec.md` in the installed AgentShell skill for full gates; unavailable guidance denies bypass.

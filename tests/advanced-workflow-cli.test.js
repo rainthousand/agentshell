@@ -71,7 +71,7 @@ test("background job lifecycle is available through the public CLI", async () =>
     status = JSON.parse(checked.stdout);
     if (!["starting", "running"].includes(status.job.status)) break;
   }
-  assert.equal(status.job.status, "completed");
+  assert.equal(status.job.status, "completed", JSON.stringify(status.job));
 
   const delta = invoke(root, ["job", "delta", jobId, "--compact"]);
   assert.equal(delta.status, 0, delta.stderr);

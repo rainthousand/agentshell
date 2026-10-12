@@ -7,6 +7,19 @@ import { spawnSync } from "node:child_process";
 
 const cli = path.resolve("src/cli.js");
 
+test("benchmark rejects truncated baseline instead of reporting savings", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentshell-benchmark-truncated-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ scripts: { test: "node noisy.cjs" } }));
+  fs.writeFileSync(path.join(dir, "noisy.cjs"), "process.stdout.write('x'.repeat(5*1024*1024));");
+  const result = spawnSync(process.execPath, [cli, "benchmark", "test"], { cwd: dir, encoding: "utf8", timeout: 15000 });
+  assert.equal(result.error, undefined);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.ok, false);
+  assert.equal(output.error.code, "BENCHMARK_INCOMPLETE");
+  assert.equal(output.reduction, undefined);
+});
+
 test("benchmark compares raw test output with compact verify output", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentshell-benchmark-"));
   fs.mkdirSync(path.join(dir, "test"));

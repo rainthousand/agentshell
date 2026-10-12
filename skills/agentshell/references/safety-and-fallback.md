@@ -16,6 +16,6 @@ Keep Go format, module integrity, and generator verification read-only. Run fuzz
 
 ## Fallback
 
-Use the narrowest dedicated AgentShell command first. Use `agentshell exec --compact -- <command...>` when no dedicated command exists. Fall back to ordinary shell commands only when AgentShell cannot support the action, and keep fallback scope, duration, and output bounded.
+Use the narrowest dedicated AgentShell command first. Use `agentshell exec --compact -- <command...>` when no dedicated command exists. Ordinary shell execution is allowed when AgentShell cannot support the action or every condition of the [short-command gate](generic-exec.md#short-command-gate) is met. Keep scope, duration, and output bounded; the exception never overrides safety, required evidence, or higher-priority instructions.
 
 The local CLI/plugin flow is canonical. MCP is deferred and must not be required or started.

@@ -47,7 +47,9 @@ async function readFile(root, file, options, readOptions) {
     if (!stat.isFile()) return fail("NOT_A_FILE", `Not a file: ${file}`);
 
     const maxWorkBytes = normalizeWorkLimit(readOptions.maxWorkBytes);
-    if (mode !== "head" && mode !== "tail" && stat.size > Math.min(MAX_FULL_READ_BYTES, maxWorkBytes)) {
+    const rangeWindow = mode === "lines" && readOptions.allowRangeWindow === true
+      && stat.size > Math.min(MAX_BOUNDED_READ_BYTES, maxWorkBytes);
+    if (!rangeWindow && mode !== "head" && mode !== "tail" && stat.size > Math.min(MAX_FULL_READ_BYTES, maxWorkBytes)) {
       return fail("FILE_TOO_LARGE", `File is too large for an unbounded ${mode} scan: ${file}`, {
         byteSize: stat.size,
         maxFullReadBytes: Math.min(MAX_FULL_READ_BYTES, maxWorkBytes)
@@ -60,7 +62,7 @@ async function readFile(root, file, options, readOptions) {
       return fail("FILE_TOO_LARGE", `Read work budget is exhausted for ${file}`, { maxWorkBytes });
     }
 
-    const window = readWindow(fd, stat.size, mode, maxWorkBytes);
+    const window = readWindow(fd, stat.size, rangeWindow ? "head" : mode, maxWorkBytes);
     readOptions._afterRead?.({ fd, stat, window });
     if (!validateOpenedIdentity(resolved, identity) || !sameStableStat(stat, fs.fstatSync(fd))) {
       return swappedFileFailure(file);
@@ -86,6 +88,15 @@ async function readFile(root, file, options, readOptions) {
           command: `agentshell find ${JSON.stringify(options.around)}`,
           reason: "Search the workspace for the query"
         }]);
+    }
+
+    // A prefix's final split entry may be a partial line (or an empty sentinel).
+    // Never report a requested range as complete unless its newline was read.
+    if (rangeWindow && windowTruncated && parsed.end > lines.length - 1) {
+      return fail("FILE_TOO_LARGE", `Requested line range exceeds the bounded byte window: ${file}`, {
+        maxWorkBytes: rawBuffer.length,
+        completeLines: lines.length - 1
+      });
     }
 
     const start = Math.max(1, parsed.start);
@@ -128,7 +139,7 @@ async function readFile(root, file, options, readOptions) {
       mode,
       byteSize: stat.size,
       workBytes: rawBuffer.length,
-      bounded: mode === "head" || mode === "tail",
+      bounded: mode === "head" || mode === "tail" || rangeWindow,
       truncated: {
         value: windowTruncated || contentResult.truncated,
         reason: contentResult.truncated

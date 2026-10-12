@@ -15,6 +15,8 @@ test("test tiers partition every test file exactly once", () => {
 
 test("known expensive suites stay out of the fast tier", () => {
   assert.equal(testTier("tests/benchmark-suite.test.js"), "benchmark");
+  assert.equal(testTier("tests/task-benefit-evaluator.test.js"), "benchmark");
+  assert.equal(testTier("tests/batch-read-benefit.test.js"), "benchmark");
   assert.equal(testTier("tests/release-engineering.test.js"), "release");
   assert.equal(testTier("tests/codex-plugin-e2e.test.js"), "integration");
   assert.equal(testTier("tests/grep.test.js"), "fast");
@@ -30,7 +32,7 @@ test("package scripts expose every tier and keep the default fast", () => {
 
 test("stateful tiers serialize suites that mutate shared state", () => {
   const source = fs.readFileSync(path.join(process.cwd(), "scripts/run-test-tier.js"), "utf8");
-  assert.match(source, /\["integration", "release"\]\.includes\(tier\)/);
+  assert.match(source, /\["integration", "release", "benchmark"\]\.includes\(tier\)/);
   assert.match(source, /--test-concurrency=1/);
 });
 

@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 
 import { ensureState, newId, readEvents, stateDir } from "./store.js";
+import { classifyEverydayCommand } from "./everyday-command-profiles.js";
 
 const PROTOCOL_VERSION = "agentshell.command-coverage.v1";
 const OBSERVATIONS_FILE = "command-observations.jsonl";
@@ -178,7 +179,19 @@ export function classifyExternalCommand(argv) {
     return invalid("AgentShell commands are recorded automatically and must not be observed as external fallbacks");
   }
   const direct = DIRECT_REPLACEMENTS[executable];
+  if (executable === "find" && command.some((arg) => ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"].includes(arg))) {
+    return classified(executable, "file-action", null);
+  }
+  if (executable === "sed" && command.slice(1).some((arg) => /^-[^-]*i/.test(arg) || /^--in-place(?:=|$)/.test(arg))) {
+    return classified(executable, "file-write", null);
+  }
   if (direct) return classified(executable, direct[0], direct[1]);
+  if (["jq", "wc"].includes(executable)) {
+    return classified(executable, executable === "jq" ? "json-query" : "text-count", `agentshell exec --compact -- ${executable} <original-args...>`);
+  }
+  if (executable === "curl" && classifyEverydayCommand(command)) {
+    return classified(executable, "http-read", "agentshell exec --compact -- curl <original-args...>");
+  }
   if (executable === "git") return classifyGit(command.slice(1));
   if (["npm", "pnpm", "yarn", "bun"].includes(executable)) return classifyPackageManager(executable, command.slice(1));
   if (executable === "go") return classifyGo(command.slice(1));
@@ -202,13 +215,31 @@ export function classifyExternalCommand(argv) {
 }
 
 function classifyGit(argv) {
-  const action = argv.find((token) => !token.startsWith("-"));
+  let index = 0;
+  while (index < argv.length && argv[index].startsWith("-")) {
+    const flag = argv[index++];
+    if (["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"].includes(flag)) index += 1;
+    else if (!["--no-pager", "--paginate", "--bare", "--literal-pathspecs", "--no-optional-locks"].includes(flag)
+      && !/^(?:--(?:git-dir|work-tree|namespace|config-env)=|-C.|-c.)/.test(flag)) return classified("git", "git", null);
+  }
+  const action = argv[index];
+  const args = argv.slice(index + 1);
+  if (action === "branch" && args.some((arg) => !arg.startsWith("-") || /^-[^-]*[dDmMcCf]/.test(arg)
+    || /^(?:--delete|--move|--copy|--force|--set-upstream-to|--unset-upstream|--edit-description)/.test(arg))) {
+    return classified("git", "git-write", null);
+  }
   const replacements = {
     status: "agentshell git status --compact",
     diff: "agentshell git diff --compact",
     log: "agentshell git log --compact",
     branch: "agentshell git branch --compact"
   };
+  if (["show", "ls-files", "rev-parse", "ls-tree"].includes(action)) {
+    return classified("git", "git-inspection", "agentshell exec --compact -- git <original-args...>");
+  }
+  if (replacements[action] && (index > 0 || (args.length && action !== "status" && action !== "branch"))) {
+    return classified("git", "git", "agentshell exec --compact -- git <original-args...>");
+  }
   return classified("git", "git", replacements[action] || null);
 }
 
@@ -253,8 +284,26 @@ function classified(executable, category, replacement) {
 
 function executableTokens(tokens) {
   let index = 0;
-  while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=.*/u.test(tokens[index])) index += 1;
-  while (["command", "env", "sudo"].includes(tokens[index])) index += 1;
+  while (index < tokens.length) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) { index += 1; continue; }
+    if (tokens[index] === "command") {
+      index += 1;
+      if (tokens[index] === "--") index += 1;
+      if (tokens[index]?.startsWith("-")) return tokens.slice(index - 1);
+      continue;
+    }
+    if (path.basename(tokens[index]) === "env") {
+      const start = index++;
+      while (index < tokens.length && tokens[index].startsWith("-")) {
+        const flag = tokens[index++];
+        if (flag === "--") break;
+        if (["-u", "--unset", "-C", "--chdir"].includes(flag)) index += 1;
+        else if (!["-i", "--ignore-environment"].includes(flag) && !/^--(?:unset|chdir)=/.test(flag)) return tokens.slice(start);
+      }
+      continue;
+    }
+    break;
+  }
   return tokens.slice(index);
 }
 

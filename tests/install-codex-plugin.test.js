@@ -26,7 +26,10 @@ test("plugin install local excludes generated artifacts and preserves executable
   assert.equal(existsSync(join(installedPath, ".agentshell")), false);
   assert.equal(existsSync(join(installedPath, "node_modules")), false);
   assertExecutable(join(installedPath, "bin", "agentshell"));
-  assertExecutable(join(installedPath, "bin", "agentshell-mcp"));
+  const delivery = JSON.parse(readFileSync("package.json", "utf8")).agentshellDelivery;
+  for (const forbidden of delivery.forbiddenPaths) {
+    assert.equal(existsSync(join(installedPath, forbidden)), false, `${forbidden} must not ship in the local plugin`);
+  }
 
   const marketplace = JSON.parse(readFileSync(join(home, ".agents", "plugins", "marketplace.json"), "utf8"));
   assert.equal(marketplace.plugins[0].name, "agentshell");

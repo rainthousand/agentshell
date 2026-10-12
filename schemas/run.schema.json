@@ -41,8 +41,14 @@
       "type": "object",
       "required": ["type", "ok", "createdAt"],
       "properties": {
-        "type": { "enum": ["diagnose", "change", "verify"] },
+        "type": { "enum": ["diagnose", "change", "verify", "undo"] },
         "ok": { "type": "boolean" },
+        "automatic": { "type": "boolean" },
+        "revertedOperation": { "type": "string" },
+        "restoredFiles": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "verificationOk": { "type": "boolean" },
         "summary": { "$ref": "#/$defs/testSummary" },
         "logRef": { "type": "string" },

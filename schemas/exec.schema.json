@@ -29,7 +29,7 @@
               "properties": {
                 "id": { "type": "string" },
                 "category": { "type": "string" },
-                "family": { "enum": ["general", "go"] },
+                "family": { "enum": ["general", "go", "everyday"] },
                 "appliedDefaults": {
                   "type": "array",
                   "items": { "type": "array", "items": { "type": "string" } }
@@ -46,6 +46,7 @@
         "durationMs": { "type": "integer", "minimum": 0 },
         "timedOut": { "type": "boolean" },
         "truncated": { "type": "boolean" },
+        "redactionTruncated": { "const": true },
         "logRef": { "type": "string", "pattern": "^log_" },
         "summary": {
           "type": "object",
@@ -83,9 +84,41 @@
       },
       "additionalProperties": false
     },
-    { "$ref": "common.schema.json#/$defs/failure" }
+    { "$ref": "common.schema.json#/$defs/failure" },
+    { "$ref": "#/$defs/tiny" }
   ],
   "$defs": {
+    "tiny": {
+      "type": "object",
+      "description": "Complete redacted output up to 512 combined UTF-8 bytes; no timeout, signal or spawn error. Omitted evidence means none. Retrieve the local log with agentshell log get <logRef>.",
+      "required": ["ok", "protocolVersion", "compact", "mode", "exitCode", "truncated", "logRef", "summary"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "protocolVersion": { "const": "agentshell.exec.v1" },
+        "compact": { "const": true },
+        "mode": { "const": "tiny" },
+        "exitCode": { "type": "integer" },
+        "truncated": { "const": false },
+        "logRef": { "type": "string", "pattern": "^log_" },
+        "summary": {
+          "type": "object",
+          "required": ["status", "stdout"],
+          "properties": {
+            "status": { "enum": ["passed", "failed"] },
+            "stdout": { "type": "string", "maxLength": 512 },
+            "stderr": { "type": "string", "maxLength": 512 }
+          },
+          "additionalProperties": false
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "items": { "$ref": "#/$defs/evidence" }
+        }
+      },
+      "additionalProperties": false
+    },
     "evidence": {
       "type": "object",
       "required": ["message", "type", "file", "line", "column", "confidence"],

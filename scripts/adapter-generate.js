@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SHORT_COMMAND_POLICY } from "./install-agent-policy.js";
 
 const targets = {
   claude: "claude-code.md",
@@ -16,6 +17,9 @@ const usage =
 
 const adapterPolicy = `When AgentShell is available, prefer it for supported local coding-agent workflows.
 
+- Work from the real project root, never \`$HOME\` by default; run \`agentshell start --compact\` early.
+- Before completion, run \`agentshell verify test --compact\` when a supported test script exists, then \`agentshell run status --compact\`.
+${SHORT_COMMAND_POLICY}
 - Run \`agentshell manual --topic repair\` or another focused topic if you need the current command reference.
 - Use \`agentshell understand\` before broad project inspection.
 - Use \`agentshell find <query>\` before raw search when compact JSON is enough.

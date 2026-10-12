@@ -136,16 +136,28 @@ export function snapshotFilePath(root, snapshotId, relativeFile) {
 }
 
 export function logPath(root, logRef, stream) {
+  validateLogRef(logRef);
+  if (!["stdout", "stderr"].includes(stream)) throw new Error("Invalid log stream");
   return path.join(ensureState(root), "logs", `${logRef}.${stream}.log`);
 }
 
+function validateLogRef(logRef) {
+  if (typeof logRef !== "string" || !/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,255}$/.test(logRef)) {
+    const error = new Error("Log reference must be a bounded identifier, not a path");
+    error.code = "INVALID_LOG_REF";
+    throw error;
+  }
+}
+
 export function writeLog(root, logRef, stdout, stderr) {
+  validateLogRef(logRef);
   ensureState(root);
   fs.writeFileSync(logPath(root, logRef, "stdout"), stdout);
   fs.writeFileSync(logPath(root, logRef, "stderr"), stderr);
 }
 
 export function readLog(root, logRef) {
+  validateLogRef(logRef);
   const dir = readableState(root);
   const stdoutPath = path.join(dir, "logs", `${logRef}.stdout.log`);
   const stderrPath = path.join(dir, "logs", `${logRef}.stderr.log`);
@@ -194,7 +206,9 @@ function withTimestamp(value) {
 
 function statusFor(run) {
   const verifyNodes = run.nodes.filter((node) => node.type === "verify");
-  if (verifyNodes.some((node) => node.ok === true)) return "passed";
+  const latestVerify = verifyNodes.at(-1);
+  if (latestVerify?.ok === true) return "passed";
+  if (latestVerify?.ok === false) return "failing";
   if (run.nodes.some((node) => node.type === "diagnose" && node.verificationOk === false)) return "failing";
   return "in_progress";
 }

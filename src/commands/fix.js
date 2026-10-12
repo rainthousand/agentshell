@@ -6,6 +6,7 @@ import { fail } from "../core/output.js";
 import { readActiveRun } from "../core/store.js";
 import { createProfile } from "../core/profile.js";
 import { operationIdsForVerification, stableOperationIds } from "../core/attribution.js";
+import { createFixTransaction } from "../core/fix-transaction.js";
 
 const PROTOCOL_VERSION = "agentshell.fix.v1";
 
@@ -42,19 +43,45 @@ export async function fix(root, type, options = {}) {
     return options.compact ? compactFixOutput(output) : output;
   }
 
-  const suggestion = profile
-    ? await profile.measure(policy.dryRun ? "suggest-preview" : "suggest-apply", () => suggestChange(root, {
-        apply: !policy.dryRun,
-        dryRun: policy.dryRun,
-        compact: true
-      }))
-    : await suggestChange(root, {
-        apply: !policy.dryRun,
-        dryRun: policy.dryRun,
-        compact: true
-      });
+  let transaction;
+  let suggestion;
+  let finalVerification = null;
+  let rollback = null;
+  let transactionFailure = null;
+  try {
+    const prepare = async () => {
+      const preview = await suggestChange(root, { apply: false, dryRun: true, compact: false });
+      if (!preview.ok) return preview;
+      transaction = createFixTransaction(root, diagnosis, preview);
+      const { replacement, ...result } = preview;
+      result.compact = true;
+      result.dryRun = policy.dryRun;
+      if (!policy.dryRun) {
+        result.applied = transaction.apply();
+        result.suggestedNextActions = [{
+          command: "agentshell verify test", reason: "Validate the suggested change"
+        }];
+      }
+      return result;
+    };
+    suggestion = profile
+      ? await profile.measure(policy.dryRun ? "suggest-preview" : "suggest-apply", prepare)
+      : await prepare();
+    if (suggestion.ok && !policy.dryRun) {
+      finalVerification = profile
+        ? await profile.measure("verify-final", () => verify(root, "test", { noCache: true }))
+        : await verify(root, "test", { noCache: true });
+      if (!finalVerification.ok) rollback = transaction.rollback();
+    }
+  } catch (error) {
+    rollback = transaction?.rollback() || null;
+    transactionFailure = fail("FIX_TRANSACTION_FAILED", "Automatic repair did not complete", {
+      causeCode: error.code || "FIX_EXCEPTION", cause: error.message
+    }).error;
+    suggestion ||= { ok: false, applied: transaction?.applied || null };
+  }
 
-  if (!suggestion.ok) {
+  if (!suggestion.ok && !transactionFailure) {
     const failure = fail("FIX_SUGGESTION_UNAVAILABLE", "Diagnosis completed, but no safe automatic fix was available", {
       runId: diagnosis.runId,
       diagnosis: compactDiagnosis(diagnosis),
@@ -73,7 +100,7 @@ export async function fix(root, type, options = {}) {
     };
   }
 
-  if (policy.dryRun) {
+  if (policy.dryRun && !transactionFailure) {
     const output = {
       ok: true,
       protocolVersion: PROTOCOL_VERSION,
@@ -97,33 +124,34 @@ export async function fix(root, type, options = {}) {
     return options.compact ? compactFixOutput(output) : output;
   }
 
-  const finalVerification = profile
-    ? await profile.measure("verify-final", () => verify(root, "test", {
-        relatedFiles: diagnosis.verification?.relatedFiles || []
-      }))
-    : await verify(root, "test", {
-        relatedFiles: diagnosis.verification?.relatedFiles || []
-      });
-  const runSummary = currentRunSummary(root);
-  const passed = finalVerification.ok === true;
+  const runSummary = currentRunSummary(root, diagnosis.runId);
+  const passed = !transactionFailure && finalVerification?.ok === true;
+  const rollbackCommand = passed ? `agentshell undo ${transaction.operationId}` : null;
+  if (runSummary) runSummary.rollbackCommand = rollbackCommand;
 
   const output = {
     ok: passed,
     protocolVersion: PROTOCOL_VERSION,
     compact: Boolean(options.compact),
-    dryRun: false,
+    dryRun: policy.dryRun,
     ...policyField(policy),
     runId: diagnosis.runId,
     status: passed ? "passed" : "failing",
     diagnosis: compactDiagnosis(diagnosis),
     suggestion,
-    finalVerification: compactVerification(finalVerification),
+    finalVerification: finalVerification ? compactVerification(finalVerification) : null,
+    changeOperationId: transaction?.applied?.operationId || null,
+    rollbackCommand,
+    ...(rollback ? { rollback } : {}),
+    ...(transactionFailure ? { error: transactionFailure } : {}),
     runSummary,
     suggestedNextActions: passed ? rollbackAction(runSummary) : [{
-      command: finalVerification.logRef
+      command: finalVerification?.logRef
         ? `agentshell log get ${finalVerification.logRef} --tail 120`
         : "agentshell run status --compact",
-      reason: "Inspect the remaining failure"
+      reason: rollback?.status === "conflict"
+        ? "Inspect rollback conflicts; concurrent edits were left untouched"
+        : "Inspect the remaining failure"
     }]
   };
   addProfile(output, profile, diagnosis, finalVerification);
@@ -146,9 +174,13 @@ function compactFixOutput(output) {
     target: compactTarget(output),
     ...(output.dryRun ? { preview: compactPreview(output.suggestion) } : {}),
     changedFiles: output.suggestion?.applied?.changedFiles || [],
+    ...(Object.hasOwn(output, "changeOperationId") ? { changeOperationId: output.changeOperationId } : {}),
+    ...(output.rollback ? { rollback: output.rollback } : {}),
+    ...(output.error ? { error: output.error } : {}),
     verification: compactFinalVerification(output),
-    rollbackCommand: output.runSummary?.rollbackCommand || null,
-    ...(output.runSummary?.nextBestAction ? { nextBestAction: output.runSummary.nextBestAction } : {}),
+    rollbackCommand: Object.hasOwn(output, "rollbackCommand")
+      ? output.rollbackCommand : output.runSummary?.rollbackCommand || null,
+    ...(!output.rollback && output.runSummary?.nextBestAction ? { nextBestAction: output.runSummary.nextBestAction } : {}),
     ...(output.profile ? { profile: output.profile } : {}),
     suggestedNextActions: output.suggestedNextActions
   };
@@ -207,6 +239,7 @@ function compactPreview(suggestion) {
 
 function compactFinalVerification(output) {
   if (output.dryRun) return null;
+  if (output.error && !output.finalVerification) return null;
   const verification = output.finalVerification || output.diagnosis?.verification || null;
   if (!verification) return null;
   return {
@@ -259,9 +292,14 @@ function compactVerification(verification) {
   };
 }
 
-function currentRunSummary(root) {
-  const run = readActiveRun(root);
-  return run ? summarizeRun(run) : null;
+function currentRunSummary(root, runId) {
+  try {
+    const run = readActiveRun(root);
+    return run && (!runId || run.id === runId) ? summarizeRun(run) : null;
+  } catch {
+    // Reporting must not hide an already completed rollback if run state is damaged.
+    return null;
+  }
 }
 
 function rollbackAction(runSummary) {

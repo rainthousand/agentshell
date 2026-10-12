@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { getProjectInfo, projectCommand, relatedTestCommand } from "../core/project.js";
 import { parseGoTestJson } from "../core/go-test-json.js";
+import { extractMainError } from "../core/test-output.js";
 import { isGoAdvancedType, planGoVerification } from "../core/go-profiles.js";
 import { goQualityCommand, isGoQualityType, runGoQuality } from "../core/go-quality.js";
 import { fail } from "../core/output.js";
@@ -21,6 +22,9 @@ const MAX_LOG_TAIL_LINES = 200;
 const PROTOCOL_VERSION = "agentshell.verify.v1";
 
 export async function verify(root, type, options = {}) {
+  if (options.timeoutMs !== undefined && (!Number.isInteger(options.timeoutMs) || options.timeoutMs < 1 || options.timeoutMs > 300000)) {
+    return fail("INVALID_ARGUMENT", "timeoutMs must be an integer from 1 to 300000");
+  }
   const project = getProjectInfo(root);
   if (!project) return fail("PACKAGE_NOT_FOUND", "No supported project manifest found for verification");
 
@@ -29,6 +33,9 @@ export async function verify(root, type, options = {}) {
   }
 
   const goQuality = project.kind === "go" && isGoQualityType(type);
+  if (goQuality && options.timeoutMs !== undefined) {
+    return fail("INVALID_ARGUMENT", "--timeout-ms is not supported by the separate Go quality runner");
+  }
   const goPlan = planGoVerification(project, type, options);
   if (goPlan && !goPlan.ok) return fail(goPlan.code, goPlan.message, goPlan.details);
   if (isGoAdvancedType(type) && project.kind !== "go") {
@@ -150,18 +157,27 @@ async function runVerificationCommand(root, type, command, options, metadata) {
   const executionCommand = structuredGoTest ? goTestJsonCommand(command) : command;
   const result = metadata.qualityProject
     ? await runGoQuality(metadata.qualityProject, type)
-    : await runShell(executionCommand, root);
+    : await runShell(executionCommand, root, {
+        timeoutMs: options.timeoutMs ?? 300000,
+        onProgress: options.onProgress,
+        progressIntervalMs: options.progressIntervalMs ?? 10000,
+        handleSignals: options.handleSignals ?? true
+      });
+  const execution = executionMetadata(result, options, Boolean(metadata.qualityProject));
+  const lifecycleError = executionFailure(execution);
   const combined = `${result.stdout}\n${result.stderr}`;
   const goTest = structuredGoTest
     ? parseGoTestJson(combined, { root, modules: metadata.projectModules })
     : null;
   const summaryText = goTest?.outputText || combined;
+  const ok = result.exitCode === 0 && !lifecycleError;
+  const mainError = ok ? null : (lifecycleError || result.summary?.mainError || goTest?.mainError || extractMainError(summaryText) || `Verification exited with code ${result.exitCode}`);
   const relatedFiles = [...new Set([
     ...(result.relatedFiles || []),
     ...(goTest?.relatedFiles || []),
+    ...extractRelatedFiles(mainError || "", root),
     ...extractRelatedFiles(summaryText, root)
   ])].slice(0, 10);
-  const ok = result.exitCode === 0;
   const operationId = newId("op");
   const logRef = newId("log");
   writeLog(root, logRef, result.stdout, result.stderr);
@@ -176,6 +192,7 @@ async function runVerificationCommand(root, type, command, options, metadata) {
     command,
     exitCode: result.exitCode,
     durationMs,
+    execution,
     cacheHit: false,
     cacheKey: metadata.cacheLookup.cacheKey,
     cacheCreatedAt: metadata.cacheLookup.createdAt || null,
@@ -184,7 +201,7 @@ async function runVerificationCommand(root, type, command, options, metadata) {
     cacheReason: metadata.cacheLookup.reason || "fresh-execution",
     cacheStored: false,
     summary: {
-      mainError: ok ? null : (result.summary?.mainError || goTest?.mainError || extractMainError(summaryText)),
+      mainError,
       failedTests: ok ? 0 : (result.summary?.failedTests ?? goTest?.failedTests ?? countFailedTests(summaryText))
     },
     relatedFiles,
@@ -203,7 +220,7 @@ async function runVerificationCommand(root, type, command, options, metadata) {
     output.logTail = tailRelevant(summaryText, requestedTail);
   }
 
-  const cacheWrite = metadata.cacheContext
+  const cacheWrite = metadata.cacheContext && !lifecycleError
     ? writeTestResultCacheFromContext(metadata.cacheContext, {
         result,
         summary: output.summary,
@@ -227,10 +244,10 @@ async function runVerificationCommand(root, type, command, options, metadata) {
     exitCode: result.exitCode,
     durationMs: output.durationMs,
     cacheHit: false,
-    cacheKey: output.cacheKey,
+    cacheKey: lifecycleError ? null : output.cacheKey,
+    execution,
     logRef,
-    rawOutputChars: combined.length,
-    rawEstimatedTokens: estimateTokens(combined.length),
+    ...(!lifecycleError ? { rawOutputChars: combined.length, rawEstimatedTokens: estimateTokens(combined.length) } : {}),
     summary: output.summary,
     relatedFiles,
     verificationMode: output.verificationMode || "full",
@@ -248,11 +265,11 @@ async function runVerificationCommand(root, type, command, options, metadata) {
         exitCode: result.exitCode,
         durationMs: output.durationMs,
         cacheHit: false,
-        cacheKey: output.cacheKey,
+        cacheKey: lifecycleError ? null : output.cacheKey,
+        execution,
         summary: output.summary,
         logRef,
-        rawOutputChars: combined.length,
-        rawEstimatedTokens: estimateTokens(combined.length),
+        ...(!lifecycleError ? { rawOutputChars: combined.length, rawEstimatedTokens: estimateTokens(combined.length) } : {}),
         verificationMode: output.verificationMode || "full",
         fullCommand: output.fullCommand || null,
         relatedTestFile: output.relatedTestFile || null
@@ -262,6 +279,36 @@ async function runVerificationCommand(root, type, command, options, metadata) {
   }
 
   return { output, result };
+}
+
+function executionMetadata(result, options, separateRunner) {
+  return {
+    runner: separateRunner ? "go-quality" : "shell",
+    lifecycleControlled: !separateRunner,
+    ...(!separateRunner ? { timeoutMs: options.timeoutMs ?? 300000 } : {}),
+    timedOut: result.timedOut === true,
+    cancelled: result.cancelled === true,
+    signal: result.signal ?? null,
+    cleanupIncomplete: result.cleanupIncomplete === true,
+    truncated: result.truncated === true,
+    observedBytes: result.observedBytes ?? null,
+    capturedBytes: result.capturedBytes ?? null,
+    outputLimitBytes: result.outputLimitBytes ?? null,
+    spawnError: result.spawnError ?? null
+  };
+}
+
+function executionFailure(execution) {
+  const errors = [];
+  if (execution.timedOut) errors.push(execution.timeoutMs
+    ? `Verification timed out after ${execution.timeoutMs} ms`
+    : "Go quality subprocess timed out");
+  if (execution.cancelled) errors.push("Verification was cancelled");
+  if (execution.signal) errors.push(`Process terminated by ${execution.signal}`);
+  if (execution.spawnError) errors.push("Verification process could not be started");
+  if (execution.cleanupIncomplete) errors.push("Process cleanup incomplete");
+  if (execution.truncated) errors.push("Verification output was truncated; result is incomplete");
+  return errors.length ? errors.join("; ") : null;
 }
 
 function goTestJsonCommand(command) {
@@ -411,25 +458,6 @@ function cachedVerify(root, type, command, cacheLookup, options) {
   }
 
   return output;
-}
-
-function extractMainError(text) {
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const goError = lines.find((line) => /\.go:\d+(?::\d+)?:\s+.+/.test(line)) ||
-    lines.find((line) => /^--- FAIL:\s+/.test(line)) ||
-    lines.find((line) => /^panic:\s+/i.test(line));
-  if (goError) return goError;
-
-  const patterns = [
-    /\bundefined:\s+/i,
-    /\bcannot use\b/i,
-    /AssertionError/i,
-    /\bExpected\b/i,
-    /\bError:/i,
-    /\bfailed\b/i,
-    /\bFAIL\b/
-  ];
-  return lines.find((line) => patterns.some((pattern) => pattern.test(line))) || lines.at(-1) || null;
 }
 
 function countFailedTests(text) {

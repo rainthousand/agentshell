@@ -29,6 +29,34 @@
     },
     "verification": { "type": ["object", "null"] },
     "rollbackCommand": { "type": ["string", "null"] },
+    "changeOperationId": { "type": ["string", "null"] },
+    "error": { "type": "object" },
+    "rollback": {
+      "type": "object",
+      "required": ["ok", "status", "revertedOperation", "restoredFiles", "conflicts"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "status": { "enum": ["not-needed", "restored", "conflict"] },
+        "operationId": { "type": "string" },
+        "revertedOperation": { "type": ["string", "null"] },
+        "restoredFiles": { "type": "array", "items": { "type": "string" } },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file", "code", "message"],
+            "properties": {
+              "file": { "type": "string" },
+              "code": { "type": "string" },
+              "message": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "journalError": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
     "nextBestAction": { "type": ["string", "null"] },
     "profile": {
       "anyOf": [

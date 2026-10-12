@@ -27,6 +27,13 @@ Use compact discovery first, then read only the range needed to decide or edit.
 
 Reads are capped; do not fetch an entire large file when symbols, search results, or a range answer the question.
 
+When search has already returned locations, read those locations directly instead
+of searching again. If several independent locations are known, use one `read batch`
+call rather than separate `sed`/`cat` calls; check each item's result before editing.
+A tiny native read is not automatically cheaper when wrapped: prefer structured
+reads when hashes, line references, bounded discovery, or fewer follow-up calls are
+useful, not merely to increase the reported command hit rate.
+
 ## Error And Log Triage
 
 - `agentshell errors from-log <file> --compact`: extract likely failures and short snippets without reading the full log.

@@ -75,7 +75,7 @@ export const HELP_COMMANDS = Object.freeze([
   "agentshell history",
   "agentshell log get <logRef> --tail N",
   "agentshell log delta <file> [--max-bytes N] [--reset] [--compact]",
-  "agentshell exec [--timeout-ms N] [--max-output-bytes N] --compact -- <command...>",
+  "agentshell exec [--timeout-ms N] [--max-output-bytes N] [--full] --compact -- <command...>",
   "agentshell metrics [--compact] [--limit N] [--since 24h|7d|all] [--scope workspace|global]",
   "agentshell metrics export --out <file> [--since 24h|7d|all] [--scope workspace|global]",
   "agentshell metrics reset --confirm",
@@ -133,8 +133,33 @@ const COMMAND_FAMILY_SPECIFIERS = Object.freeze({
   benchmark: ["benchmark"], schema: ["schema"], diagnose: ["diagnose"], fix: ["fix"], run: ["run-status"]
 });
 
-export function commandFamilySpecifiers(command) {
-  return COMMAND_FAMILY_SPECIFIERS[command] || [];
+const COMMAND_ACTION_SPECIFIERS = Object.freeze({
+  plugin: { status: "plugin-status", validate: "plugin-validate" },
+  package: { scripts: "package-scripts", script: "package-script", deps: "package-deps" },
+  test: { list: "test-list", command: "test-command" },
+  errors: { "from-log": "errors-from-log", "from-command": "errors-from-command" },
+  git: { status: "git-status", diff: "git-diff", log: "git-log", branch: "git-branch" },
+  workspace: { guard: "workspace-guard", audit: "workspace-audit" },
+  log: { get: "log", delta: "log-delta" }
+});
+
+export function commandFamilySpecifiers(command, argv) {
+  if (!Object.hasOwn(COMMAND_FAMILY_SPECIFIERS, command)) return [];
+  // Omitted argv retains the family-loading API for callers that need all exports.
+  if (argv !== undefined) {
+    const action = argv[0];
+    if (command === "find") return [action === "file" ? "find-file" : "find"];
+    if (command === "read") return [action === "batch" ? "read-batch" : "read"];
+    if (command === "verify") {
+      return [action === "go" ? "verify-go" : action === "changed" ? "verify-changed" : "verify"];
+    }
+    if (Object.hasOwn(COMMAND_ACTION_SPECIFIERS, command)) {
+      const actions = COMMAND_ACTION_SPECIFIERS[command];
+      const selected = command === "plugin" ? action || "status" : action;
+      return Object.hasOwn(actions, selected) ? [actions[selected]] : [];
+    }
+  }
+  return COMMAND_FAMILY_SPECIFIERS[command];
 }
 
 // Explicit import expressions preserve lazy runtime loading while allowing
@@ -205,8 +230,8 @@ const COMMAND_MODULE_LOADERS = Object.freeze({
   "workspace-guard": () => import("../commands/workspace-guard.js")
 });
 
-export async function loadCommandFamilyModules(command) {
-  const modules = await Promise.all(commandFamilySpecifiers(command).map((specifier) => {
+export async function loadCommandFamilyModules(command, argv) {
+  const modules = await Promise.all(commandFamilySpecifiers(command, argv).map((specifier) => {
     const loader = COMMAND_MODULE_LOADERS[specifier];
     if (!loader) throw new Error(`No command module loader registered for ${specifier}`);
     return loader();

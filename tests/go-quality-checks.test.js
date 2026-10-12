@@ -6,8 +6,61 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 
 import { verify } from "../src/commands/verify.js";
+import { runGoQuality } from "../src/core/go-quality.js";
 
 const goAvailable = spawnSync("go", ["version"], { encoding: "utf8" }).status === 0;
+
+for (const [flag, value] of [
+  ["timedOut", true], ["cancelled", true], ["truncated", true],
+  ["cleanupIncomplete", true], ["signal", "SIGTERM"], ["spawnError", "ENOENT"]
+]) {
+  test(`quality format stops batches on ${flag} despite zero exit`, async t => {
+    const root = moduleFixture("format-lifecycle");
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    for (let index = 0; index < 101; index++) {
+      fs.writeFileSync(path.join(root, `file${index}.go`), "package fixture\n");
+    }
+    let calls = 0;
+    const output = await runGoQuality({ root, manifest: "go.mod" }, "format", {
+      runShell: async () => {
+        calls++;
+        return { exitCode: 0, stdout: "partial unrecognizable diff", stderr: "", durationMs: 1,
+          observedBytes: 100, capturedBytes: 20, [flag]: value };
+      }
+    });
+    assert.equal(calls, 1);
+    assert.equal(output.exitCode, 1);
+    assert.equal(output[flag], value);
+    assert.equal(output.observedBytes, 100);
+    assert.equal(output.capturedBytes, 20);
+  });
+
+  for (const failureStep of [1, 2]) {
+    test(`quality modules stops at step ${failureStep} on ${flag}`, async t => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentshell-quality-lifecycle-"));
+      t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+      const modules = [moduleFixtureAt(root, "first"), moduleFixtureAt(root, "second")];
+      const before = workspaceBytes(root);
+      let calls = 0;
+      let temporaryMod;
+      const output = await runGoQuality({ root, manifest: "go.work", modules: modules.map(root => ({ root, valid: true })) }, "modules", {
+        runShell: async command => {
+          calls++;
+          if (command.includes("-modfile=")) temporaryMod = command.match(/-modfile='([^']+)'/)[1];
+          return { exitCode: 0, stdout: "", stderr: "", durationMs: 1, observedBytes: 8, capturedBytes: 4,
+            ...(calls === failureStep ? { [flag]: value } : {}) };
+        }
+      });
+      assert.equal(calls, failureStep);
+      assert.equal(output.exitCode, 1);
+      assert.equal(output[flag], value);
+      assert.equal(output.observedBytes, 8 * failureStep);
+      assert.equal(output.capturedBytes, 4 * failureStep);
+      assert.deepEqual(workspaceBytes(root), before);
+      if (temporaryMod) assert.equal(fs.existsSync(path.dirname(temporaryMod)), false);
+    });
+  }
+}
 
 test("verify format reports gofmt differences without changing source bytes", { skip: !goAvailable }, async () => {
   const root = moduleFixture("format");

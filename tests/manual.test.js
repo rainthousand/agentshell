@@ -35,4 +35,8 @@ test("manual topics and full mode retain detailed on-demand guidance", () => {
   assert.ok(JSON.parse(repair.stdout).workflow.includes("agentshell fix test --fast --compact"));
   assert.ok(JSON.parse(plugin.stdout).workflow.includes("agentshell plugin validate --compact"));
   assert.ok(JSON.parse(full.stdout).commandMap.length > 20);
+  const routing = JSON.parse(full.stdout).rules[0];
+  assert.match(routing, /references\/generic-exec\.md short-command gate/);
+  assert.match(routing, /unknowns deny/);
+  assert.match(routing, /Startup, verification, security, and failure handling still apply/);
 });

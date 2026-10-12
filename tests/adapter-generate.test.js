@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SHORT_COMMAND_POLICY } from "../scripts/install-agent-policy.js";
 
 const cases = [
   {
@@ -39,6 +40,7 @@ for (const { target, title, marker } of cases) {
     assert.match(result.stdout, /22,112->4,459/);
     assert.match(result.stdout, new RegExp(marker.replaceAll(".", "\\.")));
     assert.equal(result.stderr, "");
+    assertRoutingContract(result.stdout);
   });
 }
 
@@ -101,6 +103,7 @@ for (const { target, files, markerFile, markers } of packageCases) {
 
     for (const file of files) {
       assert.equal(existsSync(join(outDir, file)), true, file);
+      if (file !== "README.md") assertRoutingContract(readFileSync(join(outDir, file), "utf8"));
     }
 
     const generated = readFileSync(join(outDir, markerFile), "utf8");
@@ -108,6 +111,16 @@ for (const { target, files, markerFile, markers } of packageCases) {
       assert.match(generated, new RegExp(marker.replaceAll(".", "\\.")));
     }
   });
+}
+
+function assertRoutingContract(text) {
+  assert.ok(text.includes(SHORT_COMMAND_POLICY), "standalone output includes the complete bounded bypass policy");
+  assert.match(text, /real project root/);
+  assert.match(text, /agentshell start --compact/);
+  assert.match(text, /agentshell verify test --compact/);
+  assert.match(text, /agentshell run status --compact/);
+  assert.match(text, /agentshell fix test --fast --compact/);
+  assert.doesNotMatch(text, /shell commands only when AgentShell does not support/);
 }
 
 test("adapter package mode rejects missing output directory", () => {

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { BoundedCapture } from "./bounded-capture.js";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_OUTPUT_LIMIT_BYTES = 512 * 1024;
@@ -40,8 +41,8 @@ export function runBoundedProcess(commandArgs, cwd, options = {}) {
       return;
     }
 
-    let stdout = Buffer.alloc(0);
-    let stderr = Buffer.alloc(0);
+    const stdoutCapture = new BoundedCapture(Math.ceil(limits.maxOutputBytes / 2));
+    const stderrCapture = new BoundedCapture(Math.floor(limits.maxOutputBytes / 2));
     let observedStdoutBytes = 0;
     let observedStderrBytes = 0;
     let capturedBytes = 0;
@@ -62,12 +63,7 @@ export function runBoundedProcess(commandArgs, cwd, options = {}) {
       if (stream === "stdout") observedStdoutBytes += value.length;
       else observedStderrBytes += value.length;
 
-      const remaining = Math.max(0, limits.maxOutputBytes - capturedBytes);
-      if (remaining === 0) return;
-      const kept = value.subarray(0, remaining);
-      capturedBytes += kept.length;
-      if (stream === "stdout") stdout = Buffer.concat([stdout, kept]);
-      else stderr = Buffer.concat([stderr, kept]);
+      (stream === "stdout" ? stdoutCapture : stderrCapture).append(value);
     }
 
     child.stdout?.on("data", (chunk) => capture("stdout", chunk));
@@ -80,13 +76,13 @@ export function runBoundedProcess(commandArgs, cwd, options = {}) {
       if (forceKillTimer) clearTimeout(forceKillTimer);
       const errorText = spawnError?.message || "";
       if (errorText) {
-        const remaining = Math.max(0, limits.maxOutputBytes - capturedBytes);
         const errorBuffer = Buffer.from(errorText);
-        const kept = errorBuffer.subarray(0, remaining);
-        stderr = Buffer.concat([stderr, kept]);
-        capturedBytes += kept.length;
+        stderrCapture.append(errorBuffer);
         observedStderrBytes += errorBuffer.length;
       }
+      const stdout = stdoutCapture.buffer();
+      const stderr = stderrCapture.buffer();
+      capturedBytes = stdout.length + stderr.length;
       resolve({
         exitCode: spawnError ? 127 : (Number.isInteger(code) ? code : (timedOut ? 124 : 127)),
         signal: signal || null,

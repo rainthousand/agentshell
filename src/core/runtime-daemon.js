@@ -71,10 +71,15 @@ export async function startRuntimeDaemon(options = {}) {
     now: options.now || Date.now
   };
 
-  let closed = false;
+  let closing = null;
   let stopRequested = false;
   let close = async () => {};
-  const server = net.createServer({ allowHalfOpen: true }, (socket) => handleConnection(socket, context()));
+  const sockets = new Set();
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    handleConnection(socket, context());
+  });
   server.on("error", () => {});
 
   function context() {
@@ -109,11 +114,17 @@ export async function startRuntimeDaemon(options = {}) {
     };
     writeJsonAtomic(paths.statePath, state, 0o600);
 
-    close = async () => {
-      if (closed) return;
-      closed = true;
-      await closeServer(server);
-      releaseRuntime(paths, instanceId, options);
+    close = () => {
+      if (closing) return closing;
+      closing = (async () => {
+        const stopped = closeServer(server);
+        for (const socket of sockets) socket.destroy();
+        await stopped;
+        cache.clear();
+        inflight.clear();
+        releaseRuntime(paths, instanceId, options);
+      })();
+      return closing;
     };
 
     return {
@@ -232,6 +243,7 @@ function handleConnection(socket, context) {
   let handled = false;
   socket.setEncoding("utf8");
   socket.setTimeout(context.config.requestTimeoutMs, () => {
+    handled = true;
     respond(socket, failure(null, "REQUEST_TIMEOUT", "Runtime request timed out"));
   });
   socket.on("data", (chunk) => {
@@ -256,6 +268,8 @@ function handleConnection(socket, context) {
       processRequest(input, context)
         .then((result) => respond(socket, result))
         .catch((error) => respond(socket, failure(null, "INTERNAL_ERROR", error.message)));
+    } else if (!handled) {
+      socket.destroy();
     }
   });
   socket.on("error", () => {});
@@ -290,7 +304,8 @@ async function processRequest(text, context) {
     return failure(request.requestId, "INVALID_ROOT", error.message);
   }
   if (request.action === "cache.invalidate") {
-    const invalidated = context.cache.delete(root);
+    const invalidated = context.cache.delete(root) || context.inflight.has(root);
+    context.inflight.delete(root);
     context.stats.invalidations += invalidated ? 1 : 0;
     return success(request, { root, invalidated });
   }
@@ -313,17 +328,27 @@ async function metadataResponse(request, root, context) {
   }
 
   context.stats.cacheMisses += 1;
-  const key = `${root}:${fingerprint}`;
-  let pending = context.inflight.get(key);
-  if (!pending) {
-    pending = Promise.resolve(context.config.metadataReader(root))
-      .then(serializableMetadata)
-      .finally(() => context.inflight.delete(key));
-    context.inflight.set(key, pending);
+  let pending = context.inflight.get(root);
+  if (!pending || pending.fingerprint !== fingerprint) {
+    pending = {
+      fingerprint,
+      promise: Promise.resolve().then(() => context.config.metadataReader(root)).then(serializableMetadata)
+    };
+    context.inflight.set(root, pending);
   }
-  const metadata = await pending;
+  let metadata;
+  try {
+    metadata = await pending.promise;
+  } catch (error) {
+    if (context.inflight.get(root) === pending) context.inflight.delete(root);
+    throw error;
+  }
   const expiresAt = context.config.now() + context.config.ttlMs;
-  context.cache.set(root, { rootFingerprint: fingerprint, metadata, expiresAt });
+  // Invalidated or superseded reads may finish, but must not repopulate the cache.
+  if (context.inflight.get(root) === pending) {
+    context.inflight.delete(root);
+    context.cache.set(root, { rootFingerprint: fingerprint, metadata, expiresAt });
+  }
   return success(request, {
     source: "daemon",
     root,
@@ -574,12 +599,12 @@ function unavailable(code, message, details = {}) {
 }
 
 function respond(socket, value) {
-  if (socket.destroyed) return;
+  if (socket.destroyed || socket.writableEnded) return;
   const serialized = `${JSON.stringify(value)}\n`;
   if (Buffer.byteLength(serialized) > MAX_RESPONSE_BYTES) {
-    socket.end(`${JSON.stringify(failure(value?.requestId || null, "RESPONSE_TOO_LARGE", "Runtime response exceeds the safe byte limit"))}\n`);
+    socket.end(`${JSON.stringify(failure(value?.requestId || null, "RESPONSE_TOO_LARGE", "Runtime response exceeds the safe byte limit"))}\n`, () => socket.destroy());
   } else {
-    socket.end(serialized);
+    socket.end(serialized, () => socket.destroy());
   }
 }
 

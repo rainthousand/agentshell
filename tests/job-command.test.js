@@ -39,12 +39,15 @@ test("job command exposes the four lifecycle actions without public CLI wiring",
   const base = fs.mkdtempSync("/tmp/as-job-command-");
   const root = `${base}/workspace`;
   fs.mkdirSync(root);
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const jobs = [];
+  t.after(() => cleanupFixture(t, base, root, jobs));
 
   const started = await jobCommand(root, "start", ["--timeout-ms", "15000", "--", process.execPath, "-e", "console.log('command-ok')"]);
   assert.equal(started.ok, true);
   assert.equal(started.protocolVersion, JOB_PROTOCOL_VERSION);
+  assertPublicJobSchema(started.job);
   const jobId = started.job.jobId;
+  jobs.push(jobId);
 
   let status;
   for (let attempt = 0; attempt < 600; attempt += 1) {
@@ -55,15 +58,18 @@ test("job command exposes the four lifecycle actions without public CLI wiring",
   if (status?.job?.status === "running") await jobCommand(root, "cancel", [jobId]);
   assert.equal(status.ok, true);
   assert.equal(status.job.status, "completed");
+  assertPublicJobSchema(status.job);
 
   const delta = await jobCommand(root, "delta", [jobId]);
   assert.equal(delta.ok, true);
+  assertPublicJobSchema(delta.job);
   assert.match(delta.output.stdout, /command-ok/u);
   const empty = await jobCommand(root, "delta", [jobId, "--cursor", delta.cursor]);
   assert.equal(empty.bytesRead, 0);
   const cancelled = await jobCommand(root, "cancel", [jobId]);
   assert.equal(cancelled.ok, true);
   assert.equal(cancelled.cancelled, false);
+  assertPublicJobSchema(cancelled.job);
 });
 
 test("job schema fixes protocol version and lifecycle states", () => {
@@ -72,7 +78,29 @@ test("job schema fixes protocol version and lifecycle states", () => {
   assert.equal(schema.$defs.base.properties.schemaVersion.const, 1);
   assert.deepEqual(schema.$defs.base.properties.action.enum, ["start", "status", "delta", "cancel"]);
   assert.equal(schema.$defs.job.properties.status.enum.includes("timed_out"), true);
+  assert.equal(schema.$defs.job.properties.diagnostics.$ref, "#/$defs/diagnostics");
+  assert.deepEqual(schema.$defs.diagnostics.type, ["object", "null"]);
+  assert.deepEqual(schema.$defs.diagnostics.required, ["phase"]);
+  assert.equal(schema.$defs.diagnostics.additionalProperties, false);
+  assert.equal(schema.$defs.cancel.allOf[1].properties.signalSent.type, "boolean");
 });
+
+function assertPublicJobSchema(job) {
+  const schema = JSON.parse(fs.readFileSync(new URL("../schemas/job.schema.json", import.meta.url), "utf8"));
+  assert.equal(schema.$defs.job.additionalProperties, false);
+  for (const key of Object.keys(job)) assert.ok(Object.hasOwn(schema.$defs.job.properties, key), `Undeclared job property: ${key}`);
+  for (const key of schema.$defs.job.required) assert.ok(Object.hasOwn(job, key), `Missing job property: ${key}`);
+  const diagnostics = schema.$defs.diagnostics;
+  if (job.diagnostics === null) return;
+  for (const key of diagnostics.required) assert.ok(Object.hasOwn(job.diagnostics, key));
+  for (const [key, value] of Object.entries(job.diagnostics)) {
+    const field = diagnostics.properties[key];
+    assert.ok(field, `Undeclared diagnostics property: ${key}`);
+    if (field.enum) assert.ok(field.enum.includes(value), `Invalid diagnostics.${key}: ${value}`);
+    if (field.type) assert.ok([field.type].flat().includes(value === null ? "null" : typeof value), `Invalid diagnostics.${key} type`);
+    if (field.format === "date-time" && value !== null) assert.ok(Number.isFinite(Date.parse(value)), `Invalid diagnostics.${key} date`);
+  }
+}
 
 test("separate public CLI processes never report short-lived jobs as lost", async (t) => {
   const base = fs.mkdtempSync("/tmp/as-job-cli-race-");
@@ -82,10 +110,7 @@ test("separate public CLI processes never report short-lived jobs as lost", asyn
   const cli = path.join(packageRoot, "src", "cli.js");
   const env = { ...process.env, AGENTSHELL_PACKAGE_ROOT: packageRoot };
   const jobIds = [];
-  t.after(() => {
-    for (const jobId of jobIds) runCli(cli, root, env, ["job", "cancel", jobId]);
-    fs.rmSync(base, { recursive: true, force: true });
-  });
+  t.after(() => cleanupFixture(t, base, root, jobIds));
 
   for (let iteration = 0; iteration < 6; iteration += 1) {
     const started = runCli(cli, root, env, [
@@ -110,6 +135,24 @@ test("separate public CLI processes never report short-lived jobs as lost", asyn
   }
 });
 
+async function cleanupFixture(t, base, root, jobIds) {
+  let clean = true;
+  for (const jobId of jobIds) {
+    await jobCommand(root, "cancel", [jobId]);
+    const deadline = Date.now() + 3000;
+    let terminal = false;
+    do {
+      const result = await jobCommand(root, "status", [jobId]);
+      terminal = result.ok && ["completed", "failed", "cancelled", "timed_out"].includes(result.job.status);
+      if (terminal) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    } while (Date.now() < deadline);
+    clean &&= terminal;
+  }
+  if (clean) fs.rmSync(base, { recursive: true, force: true });
+  else t.diagnostic(`Retained job fixture for ownership-safe cleanup: ${base}`);
+}
+
 function runCli(cli, cwd, env, args) {
   const result = spawnSync(process.execPath, [cli, ...args], {
     cwd,
@@ -119,7 +162,13 @@ function runCli(cli, cwd, env, args) {
     shell: false,
     windowsHide: true
   });
-  assert.equal(result.error, undefined, result.error?.message);
+  let persistedState = null;
+  if (result.error && args[0] === "job" && args[1] === "status") {
+    try { persistedState = JSON.parse(fs.readFileSync(path.join(cwd, ".agentshell", "jobs", args[2], "state.json"), "utf8")); } catch {}
+  }
+  assert.equal(result.error, undefined, JSON.stringify({
+    error: result.error?.message, stdout: result.stdout, stderr: result.stderr, persistedState
+  }));
   assert.equal(result.status, 0, result.stderr || result.stdout);
   return JSON.parse(result.stdout);
 }

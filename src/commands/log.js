@@ -8,7 +8,13 @@ const PROTOCOL_VERSION = "agentshell.log.v1";
 export async function getLog(root, logRef, options = {}) {
   if (!logRef) return fail("INVALID_ARGUMENT", "Usage: agentshell log get <logRef> --tail N");
 
-  const logs = readLog(root, logRef);
+  let logs;
+  try {
+    logs = readLog(root, logRef);
+  } catch (error) {
+    if (error?.code === "INVALID_LOG_REF") return fail(error.code, error.message);
+    throw error;
+  }
   if (logs.stdout === null && logs.stderr === null) {
     return fail("LOG_NOT_FOUND", `Log not found: ${logRef}`);
   }

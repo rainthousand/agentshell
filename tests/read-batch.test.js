@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 
 import { readBatch, parseBatchTarget } from "../src/commands/read-batch.js";
 import {
@@ -75,7 +76,9 @@ test("batch read reuses traversal, symlink, hash, and large-file protections", a
   assert.equal(result.results[0].error.code, "FILE_OUTSIDE_WORKSPACE");
   assert.equal(result.results[1].error.code, "INVALID_ARGUMENT");
   assert.equal(result.results[2].error.code, "FILE_OUTSIDE_WORKSPACE");
-  assert.equal(result.results[3].error.code, "FILE_TOO_LARGE");
+  assert.equal(result.results[3].ok, true);
+  assert.equal(result.results[3].hashScope, "window");
+  assert.deepEqual(result.results[3].range, { start: 1, end: 2 });
   assert.equal(result.results[4].ok, true);
   assert.match(result.results[4].hash, /^sha256:[0-9a-f]{64}$/);
   assert.equal(result.results[4].truncated.value, true);
@@ -122,6 +125,68 @@ test("all item failures produce a completed failed status", async () => {
   assert.equal(result.status, "failed");
   assert.equal(result.summary.succeeded, 0);
   assert.equal(result.summary.failed, 2);
+});
+
+test("known ranges in large files use bounded windows with exact hashes", async (t) => {
+  const root = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const content = Buffer.from("alpha\nbeta\n" + "x".repeat(600000));
+  fs.writeFileSync(path.join(root, "source.txt"), content);
+  const result = await readBatch(root, ["source.txt:1:2", "a.txt:2:3"], { maxWorkBytes: 24 });
+  const first = result.results[0];
+  assert.equal(result.status, "partial"); // The second full-file range also has a 12-byte window.
+  assert.equal(first.content, "1 | alpha\n2 | beta");
+  assert.equal(first.bounded, true);
+  assert.equal(first.totalLines, null);
+  assert.equal(first.hashScope, "window");
+  assert.equal(first.hash, `sha256:${crypto.createHash("sha256").update(content.subarray(0, 12)).digest("hex")}`);
+  assert.deepEqual(first.hashWindow, { start: 0, end: 12 });
+  assert.equal(first.workBytes, 12);
+  assert.equal(first.truncated.value, true);
+  assert.equal(result.results[1].error.code, "FILE_TOO_LARGE");
+  assert.equal(result.summary.workBudgetBytes, 24);
+});
+
+test("range windows reject partial lines and preserve per-target failure isolation", async (t) => {
+  const root = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "source.txt"), "one\ntwo\nthree\n");
+  const result = await readBatch(root, ["source.txt:2:2", "source.txt:1:1"], { maxWorkBytes: 14 });
+  assert.equal(result.status, "partial");
+  assert.equal(result.results[0].error.code, "FILE_TOO_LARGE");
+  assert.equal(result.results[1].content, "1 | one");
+  const boundary = await readBatch(root, ["source.txt:2:2"], { maxWorkBytes: 8 });
+  assert.equal(boundary.results[0].content, "2 | two");
+});
+
+test("range windows handle CRLF, UTF-8 boundaries, and full-file final lines", async (t) => {
+  const root = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "source.txt"), "\u4e2d\r\n\u6587\r\nend");
+  const partial = await readBatch(root, ["source.txt:1:1"], { maxWorkBytes: 6 });
+  assert.equal(partial.results[0].content, "1 | \u4e2d");
+  const splitCRLF = await readBatch(root, ["source.txt:1:1"], { maxWorkBytes: 4 });
+  assert.equal(splitCRLF.results[0].error.code, "FILE_TOO_LARGE");
+  const full = await readBatch(root, ["source.txt:3:3"], { maxWorkBytes: 13 });
+  assert.equal(full.results[0].content, "3 | end");
+  assert.equal(full.results[0].hashScope, "full");
+  assert.equal(full.results[0].bounded, false);
+});
+
+test("known range batches retain global byte, line, and count bounds", async (t) => {
+  const root = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "source.txt"), "x\n".repeat(300000));
+  const result = await readBatch(root, Array(20).fill("source.txt:1:200"));
+  assert.equal(result.status, "complete");
+  assert.equal(result.summary.workBytes, MAX_BATCH_WORK_BYTES);
+  assert.equal(result.summary.workBudgetBytes, MAX_BATCH_WORK_BYTES);
+  assert.equal(result.results.reduce((sum, item) => sum + item.content.split("\n").length, 0), 4000);
+  const excessive = await readBatch(root, ["source.txt:1:201"]);
+  assert.equal(excessive.results[0].error.code, "RANGE_TOO_LARGE");
+  const zero = await readBatch(root, ["source.txt:1:1"], { maxWorkBytes: 0 });
+  assert.equal(zero.results[0].error.code, "FILE_TOO_LARGE");
+  assert.equal(zero.summary.workBudgetBytes, 0);
 });
 
 test("schema describes bounded ordered batch results", () => {

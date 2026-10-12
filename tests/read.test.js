@@ -149,6 +149,27 @@ test("read schema exposes bounded read metadata", () => {
   assert.deepEqual(success.properties.mode.enum, ["lines", "around", "head", "tail"]);
 });
 
+test("opt-in range windows retain identity and mutation checks", async (t) => {
+  for (const phase of ["_afterOpen", "_afterRead"]) {
+    const root = makeFixture("sample.txt", "one\ntwo\nthree\n");
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const result = await readFileRange(root, "sample.txt", "1:1", {
+      maxWorkBytes: 5,
+      allowRangeWindow: true,
+      [phase]() {
+        if (phase === "_afterOpen") {
+          fs.renameSync(path.join(root, "sample.txt"), path.join(root, "original.txt"));
+          fs.writeFileSync(path.join(root, "sample.txt"), "replacement\n");
+        } else {
+          fs.appendFileSync(path.join(root, "sample.txt"), "changed\n");
+        }
+      }
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "FILE_OUTSIDE_WORKSPACE");
+  }
+});
+
 function makeFixture(name, content) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentshell-read-"));
   const file = path.join(root, name);

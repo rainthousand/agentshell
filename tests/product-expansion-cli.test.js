@@ -16,7 +16,16 @@ test("generic exec is available through the public CLI", () => {
   assert.equal(result.ok, true);
   assert.equal(result.protocolVersion, "agentshell.exec.v1");
   assert.equal(result.summary.status, "passed");
-  assert.match(result.summary.preview, /ready/);
+  assert.equal(result.mode, "tiny");
+  assert.equal(result.summary.stdout, "ready\n");
+  assert.equal(result.exitCode, 0);
+
+  const full = invoke(root, ["exec", "--compact", "--full", "--", process.execPath, "-e", "console.log('ready')"]);
+  assert.equal(full.status, 0, full.stderr);
+  const structured = JSON.parse(full.stdout);
+  assert.equal(structured.mode, undefined);
+  assert.equal(structured.summary.preview, "ready");
+  assert.equal(structured.command.shellInterpolation, false);
 
   const invalid = invoke(root, ["exec", "--compact"]);
   assert.equal(invalid.status, 2);
@@ -84,7 +93,7 @@ test("runtime CLI starts, serves cached metadata, and stops in an isolated direc
   const flags = ["--runtime-dir", runtimeDir];
   try {
     const started = invoke(root, ["runtime", "start", ...flags]);
-    assert.equal(started.status, 0, started.stderr);
+    assert.equal(started.status, 0, started.stderr || started.stdout);
     assert.equal(JSON.parse(started.stdout).running, true);
 
     const first = JSON.parse(invoke(root, ["runtime", "request", ...flags]).stdout);

@@ -1,4 +1,5 @@
 import { clearActiveRun, readActiveRun, readRuns } from "../core/store.js";
+import { successfulUndoForOperation } from "./undo.js";
 import { operationIdsForRun, verificationOperationIdsForRun } from "../core/attribution.js";
 
 const RUN_STATUS_PROTOCOL_VERSION = "agentshell.run-status.v1";
@@ -86,12 +87,16 @@ function compactRun(run) {
   };
 }
 
-export function summarizeRun(run) {
+export function summarizeRun(run, operations = []) {
   const outputChars = sum(run.commandStats.map((stat) => stat.outputChars || 0));
   const durationMs = sum(run.nodes.map((node) => node.durationMs || 0));
   const verify = run.nodes.findLast((node) => node.type === "verify");
   const change = run.nodes.findLast((node) => node.type === "change");
   const diagnosis = run.nodes.find((node) => node.type === "diagnose");
+  const rollbackRecords = [...operations, ...run.nodes];
+  const rollback = successfulUndoForOperation(rollbackRecords, change?.operationId)
+    || rollbackRecords.findLast((operation) => operation.type === "undo" && operation.automatic
+      && operation.revertedOperation === change?.operationId);
 
   return {
     runId: run.id,
@@ -121,8 +126,8 @@ export function summarizeRun(run) {
       logRef: verify.logRef,
       summary: verify.summary
     } : null,
-    rollbackCommand: change?.operationId ? `agentshell undo ${change.operationId}` : null,
-    nextBestAction: nextBestAction(run)
+    rollbackCommand: change?.ok && change.operationId && !rollback ? `agentshell undo ${change.operationId}` : null,
+    nextBestAction: rollback ? "agentshell diagnose test --compact" : nextBestAction(run)
   };
 }
 
@@ -138,6 +143,7 @@ function nextBestAction(run) {
 }
 
 function nextReason(summary) {
+  if (summary.nextBestAction === "agentshell diagnose test --compact") return "Refresh diagnosis before making another change";
   if (summary.status === "passed") return "Run already passed";
   if (summary.latestChange?.ok) return "A change was applied and should be verified";
   if (summary.diagnosis?.targetFile) return `Diagnosis points to ${summary.diagnosis.targetFile}`;

@@ -8,7 +8,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TEST_ROOT = path.join(ROOT, "tests");
 const TIER_ORDER = ["fast", "integration", "release", "benchmark"];
 const RULES = [
-  ["benchmark", /(benchmark|performance-summary|noise-matrix|cache-benchmark|cold-start|first-round)/],
+  ["benchmark", /(benchmark|performance-summary|noise-matrix|cache-benchmark|cold-start|first-round|task-benefit-evaluator|batch-read-benefit)/],
   ["release", /(release|lifecycle|install|setup-codex|v1-clean-machine|build-standalone|ci-delivery|security|share-package|marketplace)/],
   ["integration", /(adapter-|beta-funnel|codex-|dashboard|go-|mcp-|plugin-|real-project|trial-|verify-log|workspace-registry)/]
 ];
@@ -68,7 +68,10 @@ function runTier(tier) {
   const testArgs = ["--test"];
   // Integration and release suites share installation, daemon, and packaging
   // fixtures, so cross-file concurrency can corrupt otherwise isolated runs.
-  if (["integration", "release"].includes(tier)) testArgs.push("--test-concurrency=1");
+  // Benchmark suites also run alone so their subprocess timings do not compete.
+  if (["integration", "release", "benchmark"].includes(tier)) testArgs.push("--test-concurrency=1");
+  // Fast suites can launch multiple CLI children; host CPU count alone overcommits them.
+  else testArgs.push("--test-concurrency=4");
   testArgs.push(...files);
   return spawnSync(process.execPath, testArgs, {
     cwd: ROOT,

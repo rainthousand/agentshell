@@ -2,6 +2,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import { ensureState } from "./store.js";
+import { measureRuntimeSpan } from "./runtime-timing.js";
 
 const CACHE_VERSION = 2;
 const MAX_ENTRIES = 20;
@@ -90,7 +91,7 @@ export function createTestResultCacheContext(root, {
   const entries = cache.entries
     .filter((entry) => entry.version === CACHE_VERSION && entry.identityKey === identity.identityKey)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-  return {
+  const context = {
     root,
     type,
     command,
@@ -100,6 +101,8 @@ export function createTestResultCacheContext(root, {
     cache,
     entries
   };
+  context.initialInput = fingerprintCacheInput(context);
+  return context;
 }
 
 export function findTestResultCacheFromContext(context) {
@@ -113,7 +116,9 @@ export function findTestResultCacheFromContext(context) {
       : [...new Set(relatedFiles)].sort();
     const key = JSON.stringify(normalized);
     if (!fingerprints.has(key)) {
-      fingerprints.set(key, fingerprintCacheInput(context, normalized));
+      fingerprints.set(key, normalized.length === 0 && context.initialInput
+        ? context.initialInput
+        : fingerprintCacheInput(context, normalized));
     }
     return fingerprints.get(key);
   };
@@ -166,12 +171,12 @@ export function currentTestResultCacheInput(context, relatedFiles = []) {
 }
 
 function fingerprintCacheInput(context, relatedFiles = []) {
-  const files = collectFingerprintFiles(
+  const files = measureRuntimeSpan("cache-input-scan", () => collectFingerprintFiles(
     context.root,
     context.packagePath,
     relatedFiles,
     context.project
-  );
+  ));
   if (files.length <= 1) {
     return {
       ok: false,
@@ -231,6 +236,9 @@ export function writeTestResultCacheFromContext(context, { result, summary, rela
   if (result.exitCode === 0 || relatedFiles.length === 0) {
     return null;
   }
+
+  const currentInput = fingerprintCacheInput(context);
+  if (!context.initialInput?.ok || !currentInput.ok || context.initialInput.inputDigest !== currentInput.inputDigest) return null;
 
   const files = collectFingerprintFiles(root, packagePath, relatedFiles, context.project);
   if (files.length <= 1) return null;
@@ -393,6 +401,7 @@ function projectFingerprintFiles(root) {
       const directory = pending.pop();
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
         const absolute = path.join(directory, entry.name);
+        if (entry.isSymbolicLink() && !PROJECT_IGNORED_DIRECTORIES.has(entry.name)) return null;
         if (entry.isDirectory()) {
           if (!PROJECT_IGNORED_DIRECTORIES.has(entry.name)) pending.push(absolute);
           continue;
@@ -423,6 +432,7 @@ function goModuleFingerprintFiles(root, moduleRoot) {
       const { directory, inTestdata } = pending.pop();
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
         const absolute = path.join(directory, entry.name);
+        if (entry.isSymbolicLink() && !GO_IGNORED_DIRECTORIES.has(entry.name)) return null;
         if (entry.isDirectory()) {
           if (GO_IGNORED_DIRECTORIES.has(entry.name)) continue;
           if (absolute !== moduleRoot && fs.existsSync(path.join(absolute, "go.mod"))) continue;
@@ -488,6 +498,10 @@ function siblingGoFiles(root, file) {
 }
 
 function fingerprintFromFiles(root, files) {
+  return measureRuntimeSpan("cache-fingerprint", () => fingerprintFiles(root, files));
+}
+
+function fingerprintFiles(root, files) {
   const fingerprint = [];
   for (const file of files) {
     const absolute = path.join(root, file);

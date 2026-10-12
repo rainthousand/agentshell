@@ -4,8 +4,140 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { fix } from "../src/commands/fix.js";
+import { readOperations } from "../src/core/store.js";
 
 const cli = path.resolve("src/cli.js");
+
+test("fix final acceptance executes the full suite without reading or writing result cache", (t) => {
+  const dir = makeDemo();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const original = fs.readFileSync(path.join(dir, "src", "user.js"), "utf8");
+  fs.appendFileSync(path.join(dir, "test", "user.test.js"), "assert.equal(user.name, 'Grace');\n");
+  const result = run(dir, ["fix", "test", "--compact"]);
+  assert.equal(result.status, 1);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.status, "failing");
+  assert.equal(output.verification.cacheHit, false);
+  assert.equal(output.verification.verificationMode, "full");
+  assert.equal(output.rollback.status, "restored");
+  assert.equal(output.rollback.revertedOperation, output.changeOperationId);
+  assert.equal(output.rollbackCommand, null);
+  assert.equal(fs.readFileSync(path.join(dir, "src", "user.js"), "utf8"), original);
+  const status = JSON.parse(run(dir, ["run", "status", "--compact"]).stdout);
+  assert.equal(status.summary.rollbackCommand, null);
+  assert.equal(status.summary.nextBestAction, "agentshell diagnose test --compact");
+  const next = JSON.parse(run(dir, ["run", "next"]).stdout);
+  assert.equal(next.rollbackCommand, null);
+  assert.equal(next.command, "agentshell diagnose test --compact");
+  const cache = JSON.parse(fs.readFileSync(path.join(dir, ".agentshell", "test-result-cache.json"), "utf8"));
+  assert.equal(cache.entries.length, 1, "only the initial diagnosis may write a failure cache");
+});
+
+test("failed final verification preserves a writer's edits on the repaired file", (t) => {
+  const dir = makeDemo();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.appendFileSync(path.join(dir, "test/user.test.js"), [
+    "import fs from 'node:fs';",
+    "fs.appendFileSync('src/user.js', '// concurrent user edit\\n');",
+    "assert.fail('remaining failure');"
+  ].join("\n"));
+  const result = run(dir, ["fix", "test", "--compact"]);
+  assert.equal(result.status, 1, result.stderr);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.status, "failing");
+  assert.equal(output.rollback.status, "conflict");
+  assert.equal(output.rollback.conflicts[0].code, "FIX_CONTENT_CONFLICT");
+  assert.deepEqual(output.rollback.restoredFiles, []);
+  assert.equal(output.rollbackCommand, null);
+  assert.equal(Object.hasOwn(output, "nextBestAction"), false);
+  assert.match(fs.readFileSync(path.join(dir, "src/user.js"), "utf8"), /concurrent user edit/);
+  assert.match(fs.readFileSync(path.join(dir, "src/user.js"), "utf8"), /id: `user_/);
+  assert.equal(JSON.parse(run(dir, ["run", "status", "--compact"]).stdout).summary.rollbackCommand, null);
+});
+
+test("CLI repair preserves CRLF outside and inside the diagnosed function", (t) => {
+  const dir = makeDemo();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const source = path.join(dir, "src/user.js");
+  const prefix = "// unrelated prefix\r\n";
+  const suffix = "// unrelated suffix\r\n";
+  fs.writeFileSync(source, prefix + fs.readFileSync(source, "utf8").replaceAll("\n", "\r\n") + suffix);
+  const result = run(dir, ["fix", "test", "--compact"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const repaired = fs.readFileSync(source, "utf8");
+  assert.equal(repaired.startsWith(prefix), true);
+  assert.equal(repaired.endsWith(suffix), true);
+  assert.equal(/(?<!\r)\n/.test(repaired), false);
+  assert.match(repaired, /id: `user_/);
+});
+
+test("final verification can append another change without fix undoing that operation", (t) => {
+  const dir = makeDemo();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const original = fs.readFileSync(path.join(dir, "src/user.js"), "utf8");
+  const changeModule = pathToFileURL(path.resolve("src/commands/change.js")).href;
+  const hashModule = pathToFileURL(path.resolve("src/core/hash.js")).href;
+  fs.writeFileSync(path.join(dir, "src/other.js"), "before\n");
+  fs.appendFileSync(path.join(dir, "test/user.test.js"), [
+    "import fs from 'node:fs';",
+    `const { change } = await import(${JSON.stringify(changeModule)});`,
+    `const { sha256 } = await import(${JSON.stringify(hashModule)});`,
+    "fs.writeFileSync('other-change.json', JSON.stringify({ edits: [{ file: 'src/other.js', expectedHash: sha256('before\\n'), range: { start: 1, end: 1 }, replacement: 'after' }] }));",
+    "assert.equal((await change(process.cwd(), 'other-change.json')).ok, true);",
+    "assert.fail('remaining failure');"
+  ].join("\n"));
+  const result = run(dir, ["fix", "test", "--compact"]);
+  assert.equal(result.status, 1, result.stderr);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.rollback.status, "restored");
+  assert.equal(output.rollback.revertedOperation, output.changeOperationId);
+  assert.equal(fs.readFileSync(path.join(dir, "src/user.js"), "utf8"), original);
+  assert.equal(fs.readFileSync(path.join(dir, "src/other.js"), "utf8"), "after\n");
+  const operations = readOperations(dir);
+  const other = operations.find((operation) => operation.changedFiles?.includes("src/other.js"));
+  assert.ok(other);
+  assert.notEqual(other.id, output.changeOperationId);
+  assert.equal(operations.some((operation) => operation.revertedOperation === other.id), false);
+});
+
+test("verification exceptions roll back only unchanged repair content", async (t) => {
+  for (const concurrentEdit of [false, true]) {
+    const dir = makeDemo();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const source = path.join(dir, "src/user.js");
+    const original = fs.readFileSync(source, "utf8");
+    const append = fs.appendFileSync;
+    let thrown = false;
+    const mock = t.mock.method(fs, "appendFileSync", (...args) => {
+      if (!thrown && String(args[0]).endsWith("history.jsonl")
+          && JSON.parse(String(args[1])).type === "verify"
+          && fs.readFileSync(source, "utf8").includes("id: `user_")) {
+        thrown = true;
+        if (concurrentEdit) append(source, "// user edit before exception\n");
+        throw new Error("injected final verification exception");
+      }
+      return append(...args);
+    });
+    const output = await fix(dir, "test", { compact: concurrentEdit });
+    mock.mock.restore();
+    assert.equal(thrown, true);
+    assert.equal(output.ok, false);
+    assert.equal(output.status, "failing");
+    assert.equal(output.error.code, "FIX_TRANSACTION_FAILED");
+    assert.equal(output.rollback.status, concurrentEdit ? "conflict" : "restored");
+    assert.equal(output.rollback.revertedOperation, output.changeOperationId);
+    assert.equal(output.rollbackCommand, null);
+    if (concurrentEdit) {
+      assert.match(fs.readFileSync(source, "utf8"), /user edit before exception/);
+      assert.equal(output.verification, null);
+    } else {
+      assert.equal(fs.readFileSync(source, "utf8"), original);
+      assert.equal(output.finalVerification, null);
+    }
+  }
+});
 
 test("fix test previews and applies a supported failing test fix", () => {
   const previewDir = makeDemo();

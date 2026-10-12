@@ -44,7 +44,7 @@ export function withVerifiedSavingsLedgerLock(options, callback) {
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
       try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > staleMs) {
+        if (Date.now() - fs.statSync(lock).mtimeMs > staleMs && !lockOwnerAlive(lock)) {
           fs.rmSync(lock, { recursive: true, force: true });
           continue;
         }
@@ -60,6 +60,13 @@ export function withVerifiedSavingsLedgerLock(options, callback) {
   } finally {
     fs.rmSync(lock, { recursive: true, force: true });
   }
+}
+
+function lockOwnerAlive(lock) {
+  let pid;
+  try { pid = Number(fs.readFileSync(path.join(lock, "owner"), "utf8").trim()); } catch { return false; }
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return error?.code !== "ESRCH"; }
 }
 
 function readLedgerUnlocked(options) {

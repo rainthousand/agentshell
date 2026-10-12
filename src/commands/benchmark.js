@@ -13,8 +13,14 @@ export async function benchmark(root, type) {
   if (!command) return fail("SCRIPT_NOT_FOUND", `No test command found in ${project.manifest}`);
 
   const raw = await runShell(command, project.root);
+  if (raw.timedOut || raw.cancelled || raw.cleanupIncomplete || raw.truncated || raw.spawnError || raw.signal) {
+    return fail("BENCHMARK_INCOMPLETE", "Baseline execution was interrupted or output was incomplete; no savings comparison is available");
+  }
   const rawOutput = `${raw.stdout}${raw.stderr}`;
   const compact = await verify(project.root, "test", { run: false });
+  if (compact.execution && (compact.execution.timedOut || compact.execution.cancelled || compact.execution.cleanupIncomplete || compact.execution.truncated || compact.execution.spawnError || compact.execution.signal)) {
+    return fail("BENCHMARK_INCOMPLETE", "Verification execution was interrupted or output was incomplete; no savings comparison is available");
+  }
   const compactOutput = `${JSON.stringify(compact, null, 2)}\n`;
   const reductionPercent = rawOutput.length > 0
     ? Math.round((1 - compactOutput.length / rawOutput.length) * 100)

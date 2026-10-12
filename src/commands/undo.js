@@ -8,11 +8,26 @@ export async function undo(root, operationId) {
   const operations = readOperations(root);
   const target = operationId
     ? operations.find((operation) => operation.id === operationId)
-    : [...operations].reverse().find((operation) => operation.type === "change" && operation.ok);
+    : [...operations].reverse().find((operation) => operation.type === "change" && operation.ok
+      && !successfulUndoForOperation(operations, operation.id));
 
   if (!target) return fail("OPERATION_NOT_FOUND", "No change operation found to undo");
   if (target.type !== "change" || !target.snapshotId) {
     return fail("OPERATION_NOT_UNDOABLE", `Operation is not undoable: ${target.id}`);
+  }
+
+  const previousUndo = successfulUndoForOperation(operations, target.id);
+  if (previousUndo) {
+    return {
+      ok: true, operationId: previousUndo.id, revertedOperation: target.id,
+      restoredFiles: [], alreadyUndone: true
+    };
+  }
+  if (operations.some((operation) => operation.type === "undo" && operation.automatic
+      && operation.revertedOperation === target.id && !operation.ok)) {
+    return fail("ROLLBACK_CONFLICT", "Automatic rollback found concurrent edits; review them manually", {
+      operationId: target.id
+    });
   }
 
   const restoredFiles = [];
@@ -45,4 +60,9 @@ export async function undo(root, operationId) {
     revertedOperation: target.id,
     restoredFiles
   };
+}
+
+export function successfulUndoForOperation(operations, operationId) {
+  return operations.findLast((operation) => operation.type === "undo"
+    && operation.ok === true && operation.revertedOperation === operationId);
 }

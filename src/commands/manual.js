@@ -419,7 +419,7 @@ function fullManual() {
       }
     ],
     rules: [
-      "Prefer AgentShell commands over ad hoc shell output when the needed action is supported.",
+      "Prefer AgentShell for supported actions, except when the installed skill's references/generic-exec.md short-command gate permits bounded safe raw execution; unknowns deny. Startup, verification, security, and failure handling still apply.",
       "Use agentshell start --compact or agentshell entry --compact for the cheapest first pass; use agentshell start when full doctor, understand, and run-next payloads are needed.",
       "Use agentshell doctor to quickly check runtime, test-script, state-directory, and git readiness.",
       "Use agentshell plugin status --compact to check source manifest, personal marketplace, and Codex plugin cache consistency cheaply; use full plugin status when check details are needed.",

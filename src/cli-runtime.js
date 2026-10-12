@@ -6,12 +6,9 @@ import path from "node:path";
 import { fail, printJson } from "./core/output.js";
 import { appendEvent, appendRunCommandStats } from "./core/store.js";
 import { registerWorkspace } from "./core/workspace-registry.js";
-import { resolvePackageRoot } from "./core/package-root.js";
-import { writeDashboardSnapshot } from "./core/dashboard-snapshot.js";
-import { createSupportBundle } from "./core/support-bundle.js";
 import { enforceCompactBudget, findCompactBudgetViolations } from "./core/compact-budget.js";
-import { adaptiveCoverage } from "./core/adaptive-coverage.js";
 import { loadCommandFamilyModules } from "./core/command-registry.js";
+import { markRuntimePhase, measureRuntimeSpan, writeRuntimeTiming } from "./core/runtime-timing.js";
 
 const args = process.argv.slice(2);
 const command = args[0];
@@ -19,6 +16,7 @@ const commandStartedAt = process.hrtime.bigint();
 let dashboardSnapshotRoot = null;
 let forceDashboardSnapshot = false;
 const DASHBOARD_REFRESH_INTERVAL_MS = 15_000;
+markRuntimePhase("startup-and-runtime-import");
 
 async function main() {
   const {
@@ -33,7 +31,8 @@ async function main() {
     goLocateCommand, jobCommand, benchmark, schema, diagnose, fix, runStatus, doctor,
     start, pluginStatus, parsePluginValidateOptions, pluginValidate, exportTrial,
     trialStatus, dashboardStatus, startDashboard, stopDashboard, setupCodex
-  } = await loadCommandFamilyModules(command);
+  } = await loadCommandFamilyModules(command, args.slice(1));
+  markRuntimePhase("command-import");
   if (command === "setup") {
     if (args[1] !== "codex") {
       printJson(fail("INVALID_ARGUMENT", "Usage: agentshell setup codex [install|update|uninstall|doctor|rollback] [--channel stable|beta|--source <package>] [--home <path>] [--dry-run]"));
@@ -93,6 +92,8 @@ async function main() {
     }
     try {
       const options = parseSupportOptions(args.slice(2));
+      const { createSupportBundle } = await import("./core/support-bundle.js");
+      const { resolvePackageRoot } = await import("./core/package-root.js");
       emit(createSupportBundle({
         packageDir: resolvePackageRoot(),
         output: options.output,
@@ -629,13 +630,36 @@ async function main() {
       process.exitCode = 2;
       return;
     }
-    const parsed = parseVerifyOptions(type, args.slice(2));
+    const verifyArgs = [];
+    let timeoutMs;
+    for (let index = 2; index < args.length; index += 1) {
+      const arg = args[index];
+      if (arg !== "--timeout-ms" && !arg.startsWith("--timeout-ms=")) {
+        verifyArgs.push(arg);
+        continue;
+      }
+      const value = arg === "--timeout-ms" ? args[++index] : arg.slice("--timeout-ms=".length);
+      if (timeoutMs !== undefined || !/^\d+$/.test(value ?? "") || !Number.isSafeInteger(Number(value)) || Number(value) < 1 || Number(value) > 300000) {
+        emit(fail("INVALID_ARGUMENT", "--timeout-ms must be specified once with an integer from 1 to 300000"));
+        process.exitCode = 2;
+        return;
+      }
+      timeoutMs = Number(value);
+    }
+    const parsed = parseVerifyOptions(type, verifyArgs);
     if (!parsed.ok) {
       emit(parsed);
       process.exitCode = 2;
       return;
     }
-    const result = await verify(process.cwd(), type, parsed.value);
+    const result = await verify(process.cwd(), type, {
+      ...parsed.value,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      onProgress: ({ elapsedMs, observedBytes }) => {
+        process.stderr.write(`AGENTSHELL_PROGRESS ${JSON.stringify({ elapsedMs, observedBytes })}\n`);
+      },
+      progressIntervalMs: 10000
+    });
     if (!result.ok && result.error?.code === "GO_WORKFLOW_UNSUPPORTED") {
       emit(fail("INVALID_ARGUMENT", "Usage: agentshell verify <test|build|lint|format|modules> [--tail N]", {
         reason: result.error.message
@@ -644,7 +668,9 @@ async function main() {
       return;
     }
     emit(result);
-    process.exitCode = result.ok ? 0 : 1;
+    process.exitCode = result.ok ? 0 : result.execution?.cancelled
+      ? (result.execution.signal === "SIGINT" ? 130 : result.execution.signal === "SIGTERM" ? 143 : 1)
+      : (result.error?.code === "INVALID_ARGUMENT" ? 2 : 1);
     return;
   }
 
@@ -676,11 +702,14 @@ async function main() {
   }
 
   if (command === "exec") {
-    const timeoutFlag = args.indexOf("--timeout-ms");
-    const outputFlag = args.indexOf("--max-output-bytes");
+    const separator = args.indexOf("--");
+    const execOptions = args.slice(1, separator < 0 ? args.length : separator);
+    const timeoutFlag = execOptions.indexOf("--timeout-ms");
+    const outputFlag = execOptions.indexOf("--max-output-bytes");
     const result = await execCommand(process.cwd(), args.slice(1), {
-      timeoutMs: timeoutFlag >= 0 ? args[timeoutFlag + 1] : undefined,
-      maxOutputBytes: outputFlag >= 0 ? args[outputFlag + 1] : undefined
+      timeoutMs: timeoutFlag >= 0 ? execOptions[timeoutFlag + 1] : undefined,
+      maxOutputBytes: outputFlag >= 0 ? execOptions[outputFlag + 1] : undefined,
+      full: execOptions.includes("--full")
     });
     emit(result);
     process.exitCode = result.ok ? 0 : (result.error?.code === "INVALID_ARGUMENT" ? 2 : 1);
@@ -757,6 +786,7 @@ async function main() {
       const limit = limitFlag >= 0 ? args[limitFlag + 1] : undefined;
       let result;
       try {
+        const { adaptiveCoverage } = await import("./core/adaptive-coverage.js");
         result = adaptiveCoverage(process.cwd(), { limit });
       } catch (error) {
         result = fail("ADAPTIVE_COVERAGE_INVALID", error.message);
@@ -1017,18 +1047,23 @@ main().catch((error) => {
   emit(fail("UNEXPECTED_ERROR", error.message));
   process.exitCode = 1;
 }).finally(async () => {
-  if (!dashboardSnapshotRoot || !dashboardRefreshDue(dashboardSnapshotRoot)) return;
   try {
+    if (!dashboardSnapshotRoot || !dashboardRefreshDue(dashboardSnapshotRoot)) return;
     const { metrics } = await import("./commands/metrics.js");
+    const { writeDashboardSnapshot } = await import("./core/dashboard-snapshot.js");
     const report = await metrics(dashboardSnapshotRoot, { compact: true, scope: "workspace" });
     writeDashboardSnapshot(dashboardSnapshotRoot, report);
     fs.writeFileSync(dashboardRefreshMarker(dashboardSnapshotRoot), `${new Date().toISOString()}\n`, { mode: 0o600 });
   } catch {
     // Dashboard telemetry must never change command behavior.
+  } finally {
+    markRuntimePhase("dashboard-finalize");
+    writeRuntimeTiming();
   }
 });
 
 function emit(result) {
+  markRuntimePhase("command-execute");
   let emittedResult = result;
   if (result?.compact === true) {
     if (findCompactBudgetViolations(result).length > 0) {
@@ -1037,7 +1072,9 @@ function emit(result) {
       emittedResult = { ...result, summary: { status: result.ok === false ? "error" : "ok" } };
     }
   }
+  markRuntimePhase("compact-budget");
   const outputChars = printJson(emittedResult);
+  markRuntimePhase("output-serialize-write");
   if (command === "metrics") return;
   if (process.env.AGENTSHELL_DASHBOARD_GLOBAL_SERVICE === "1") return;
   if (isPluginCacheRoot(process.cwd())) return;
@@ -1050,19 +1087,23 @@ function emit(result) {
       estimatedTokens: Math.ceil(outputChars / 4),
       durationMs: Number(process.hrtime.bigint() - commandStartedAt) / 1e6
     };
-    const operationIds = operationIdsFor(emittedResult);
+    const operationIds = [...new Set([...operationIdsFor(result), ...operationIdsFor(emittedResult)])];
     if (operationIds.length > 0) event.operationIds = operationIds;
-    appendEvent(process.cwd(), event);
+    measureRuntimeSpan("event-append", () => appendEvent(process.cwd(), event));
     forceDashboardSnapshot = ["start", "verify", "diagnose", "fix", "run"].includes(command);
     if (shouldRegisterWorkspace(process.cwd())) {
-      registerWorkspace(process.cwd());
+      measureRuntimeSpan("workspace-register", () => registerWorkspace(process.cwd(), {
+        refreshIntervalMs: forceDashboardSnapshot ? 0 : DASHBOARD_REFRESH_INTERVAL_MS
+      }));
       dashboardSnapshotRoot = process.cwd();
     }
     if (emittedResult.runId && command !== "run") {
-      appendRunCommandStats(process.cwd(), emittedResult.runId, event);
+      measureRuntimeSpan("run-stats-append", () => appendRunCommandStats(process.cwd(), emittedResult.runId, event));
     }
   } catch {
     // Telemetry must never break the command the agent actually asked for.
+  } finally {
+    markRuntimePhase("telemetry-write");
   }
 }
 

@@ -3,6 +3,7 @@ import {
   classifyGoCommandProfile,
   summarizeGoCommandProfile
 } from "./go-command-profiles.js";
+import { classifyEverydayCommand, listEverydayProfiles, summarizeEverydayOutput } from "./everyday-command-profiles.js";
 
 const MAX_CAPTURE_BYTES = 512 * 1024;
 const MAX_FAILURES = 8;
@@ -24,21 +25,18 @@ const PROFILE_DEFINITIONS = [
   }),
   profile("kubectl-logs", "kubernetes-logs", matchKubectl("logs"), {
     defaults: [
-      { args: ["--tail=200"], flags: ["--tail"] },
-      { args: ["--request-timeout=15s"], flags: ["--request-timeout"] }
+      { args: ["--tail=200"], flags: ["--tail"] }
     ],
     next: "kubectl logs --tail=200 <pod>"
   }),
   profile("kubectl-describe", "kubernetes-resource", matchKubectl("describe"), {
-    defaults: [{ args: ["--request-timeout=15s"], flags: ["--request-timeout"] }],
     next: "kubectl describe <resource> <name>"
   }),
   profile("kubectl-get", "kubernetes-resource", matchKubectl("get"), {
-    defaults: [{ args: ["--request-timeout=15s"], flags: ["--request-timeout"] }],
     next: "kubectl get <resource> <name> -o yaml"
   }),
   profile("make", "build", (argv) => /^(?:g?make)$/.test(basename(argv[0])), {
-    defaults: [{ args: ["--no-print-directory"], flags: ["--no-print-directory"] }],
+    defaults: [{ args: ["--no-print-directory"], flags: ["--no-print-directory", "--print-directory", "-w"] }],
     next: "make <failed-target>"
   }),
   profile("cargo-test", "test", matchPrefix("cargo", "test"), {
@@ -57,11 +55,8 @@ const PROFILE_DEFINITIONS = [
   }),
   profile("terraform-plan", "infrastructure-plan", matchPrefix("terraform", "plan"), {
     defaults: [
-      { args: ["-no-color"], flags: ["-no-color"] },
-      { args: ["-input=false"], flags: ["-input"] },
-      { args: ["-detailed-exitcode"], flags: ["-detailed-exitcode"] }
+      { args: ["-no-color"], flags: ["-no-color"] }
     ],
-    successExitCodes: [0, 2],
     next: "terraform plan -no-color -input=false -detailed-exitcode"
   }),
   profile("terraform-validate", "infrastructure-validation", matchPrefix("terraform", "validate"), {
@@ -74,19 +69,18 @@ const PROFILE_DEFINITIONS = [
   profile("maven", "build", (argv) => ["mvn", "mvnw"].includes(basename(argv[0])), {
     defaults: [
       { args: ["--no-transfer-progress"], flags: ["--no-transfer-progress", "-ntp"] },
-      { args: ["-Dstyle.color=never"], flags: ["-Dstyle.color"] }
+      { args: ["-Dstyle.color=never"], flags: ["-Dstyle.color", "-D", "--color"] }
     ],
     next: "mvn --no-transfer-progress -Dstyle.color=never -DskipTests=false test"
   }),
   profile("gradle", "build", (argv) => ["gradle", "gradlew"].includes(basename(argv[0])), {
     defaults: [
-      { args: ["--console=plain"], flags: ["--console"] },
-      { args: ["--warning-mode=summary"], flags: ["--warning-mode"] }
+      { args: ["--console=plain"], flags: ["--console"] }
     ],
     next: "./gradlew <failed-task> --console=plain --stacktrace"
   }),
   profile("ruff", "python-quality", (argv) => basename(argv[0]) === "ruff", {
-    defaults: [{ args: ["--output-format", "concise"], flags: ["--output-format"] }],
+    defaults: [{ args: ["--output-format", "concise"], flags: ["--output-format"], when: matchPrefix("ruff", "check") }],
     next: "ruff check <reported-file>"
   }),
   profile("mypy", "python-quality", (argv) => basename(argv[0]) === "mypy", {
@@ -104,18 +98,22 @@ export function classifyHighNoiseCommand(command) {
   const argv = normalizeArgv(command);
   if (argv.length === 0) return null;
   const definition = PROFILE_DEFINITIONS.find((candidate) => candidate.matches(argv));
-  return definition ? publicProfile(definition) : null;
+  return definition ? publicProfile(definition, argv) : classifyEverydayCommand(argv);
 }
 
 export function applyHighNoiseSafeDefaults(command, suppliedProfile = null) {
   const argv = normalizeArgv(command);
-  const selected = resolveDefinition(suppliedProfile) || PROFILE_DEFINITIONS.find((entry) => entry.matches(argv));
-  if (!selected) return { matched: false, profile: null, argv, appliedDefaults: [] };
+  const supplied = resolveDefinition(suppliedProfile);
+  const selected = supplied?.matches(argv) ? supplied : PROFILE_DEFINITIONS.find((entry) => entry.matches(argv));
+  if (!selected) {
+    const everyday = classifyEverydayCommand(argv);
+    return { matched: Boolean(everyday), profile: everyday, argv, appliedDefaults: [] };
+  }
 
   const nextArgv = [...argv];
   const appliedDefaults = [];
   let insertionOffset = selected.prefixLength || 0;
-  for (const entry of selected.defaults) {
+  for (const entry of applicableDefaults(selected, argv)) {
     if (entry.flags.some((flag) => hasFlag(nextArgv, flag))) continue;
     if (entry.position === "after-prefix") {
       nextArgv.splice(insertionOffset, 0, ...entry.args);
@@ -136,7 +134,7 @@ export function applyHighNoiseSafeDefaults(command, suppliedProfile = null) {
 export function summarizeHighNoiseOutput(profileOrCommand, output, options = {}) {
   const definition = resolveDefinition(profileOrCommand) ||
     PROFILE_DEFINITIONS.find((entry) => entry.matches(normalizeArgv(profileOrCommand)));
-  if (!definition) return null;
+  if (!definition) return summarizeEverydayOutput(classifyEverydayCommand(normalizeArgv(profileOrCommand)) || profileOrCommand, output, options);
 
   if (definition.goProfile) {
     return summarizeGoCommandProfile(definition.id, normalizedOutput(output), options);
@@ -152,7 +150,11 @@ export function summarizeHighNoiseOutput(profileOrCommand, output, options = {})
     ...failures.map((failure) => failure.location),
     ...parsed.locations
   ].filter(Boolean)).slice(0, MAX_LOCATIONS);
-  const successful = exitCode === null ? null : definition.successExitCodes.includes(exitCode);
+  const acceptedExitCodes = definition.id === "terraform-plan" &&
+    !Array.isArray(profileOrCommand) && profileOrCommand?.successExitCodes?.includes(2)
+    ? [0, 2]
+    : commandSuccessExitCodes(definition, normalizeArgv(profileOrCommand));
+  const successful = exitCode === null ? null : acceptedExitCodes.includes(exitCode);
   const status = statusFor(definition.id, successful, exitCode, failures, capture.text);
 
   if (failures.length === 0 && successful === false) {
@@ -184,7 +186,7 @@ export function summarizeHighNoiseOutput(profileOrCommand, output, options = {})
 }
 
 export function listHighNoiseProfiles() {
-  return PROFILE_DEFINITIONS.map(publicProfile);
+  return [...PROFILE_DEFINITIONS.map((definition) => publicProfile(definition)), ...listEverydayProfiles()];
 }
 
 function profile(id, category, matches, options) {
@@ -220,16 +222,35 @@ function publicProfile(definition, argv = null) {
   return {
     id: definition.id,
     category: definition.category,
-    safeDefaults: definition.defaults.map((entry) => [...entry.args]),
-    successExitCodes: [...definition.successExitCodes],
+    safeDefaults: (argv ? applicableDefaults(definition, argv) : definition.defaults).map((entry) => [...entry.args]),
+    successExitCodes: commandSuccessExitCodes(definition, argv),
     nativeNextAction: definition.next,
-    risk: dynamic?.risk || definition.risk || defaultRisk(),
+    risk: { ...(dynamic?.risk || definition.risk || defaultRisk()) },
     family: definition.family || "general"
   };
 }
 
 function defaultRisk() {
-  return { level: "low", mutatesWorkspace: false, network: false, interactive: false };
+  // These families can run arbitrary build recipes, plugins, providers or auth
+  // helpers. Flags alone cannot establish absence of side effects.
+  return { level: "high", mutatesWorkspace: true, network: true, interactive: true };
+}
+
+function commandSuccessExitCodes(definition, argv) {
+  if (definition.id === "terraform-plan" && argv) {
+    const end = argv.indexOf("--");
+    const flags = argv.slice(2, end < 0 ? undefined : end);
+    const detailed = flags.filter((arg) => arg === "-detailed-exitcode" || arg.startsWith("-detailed-exitcode="));
+    if (["-detailed-exitcode", "-detailed-exitcode=true"].includes(detailed.at(-1))) return [0, 2];
+  }
+  return [...definition.successExitCodes];
+}
+
+function applicableDefaults(definition, argv) {
+  // Do not guess whether trailing arguments belong to a tool, task or child
+  // process. Keeping the command intact is safer than moving options across --.
+  if (argv.some((arg) => ["--", "--help", "-h", "--version", "-V"].includes(arg))) return [];
+  return definition.defaults.filter((entry) => !entry.when || entry.when(argv));
 }
 
 function resolveDefinition(value) {
@@ -247,12 +268,25 @@ function matchKubectl(action) {
   return (argv) => {
     const executable = basename(argv[0]);
     if (!["kubectl", "oc"].includes(executable)) return false;
-    return argv.slice(1).some((arg) => arg === action);
+    // Only skip known global options; unknown syntax must not turn option
+    // values, resource names or an exec payload into a kubectl verb.
+    const valueFlags = ["-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "--server", "-s", "--request-timeout", "--token", "--as", "--as-group"];
+    for (let index = 1; index < argv.length; index += 1) {
+      const arg = argv[index];
+      if (!arg.startsWith("-")) return arg === action;
+      if (valueFlags.includes(arg)) {
+        if (!argv[index + 1] || argv[index + 1].startsWith("-")) return false;
+        index += 1;
+      } else if (!valueFlags.some((flag) => arg.startsWith(`${flag}=`))) {
+        return false;
+      }
+    }
+    return false;
   };
 }
 
 function hasPrefix(argv, ...prefix) {
-  return prefix.every((part, index) => basename(argv[index]) === part);
+  return prefix.every((part, index) => (index === 0 ? basename(argv[index]) : argv[index]) === part);
 }
 
 function basename(value) {
@@ -260,7 +294,7 @@ function basename(value) {
 }
 
 function normalizeArgv(command) {
-  if (Array.isArray(command)) return command.map(String).filter(Boolean);
+  if (Array.isArray(command)) return command.map(String);
   if (typeof command !== "string") return [];
   return splitCommand(command);
 }
@@ -294,7 +328,8 @@ function splitCommand(command) {
 }
 
 function hasFlag(argv, flag) {
-  return argv.some((arg) => arg === flag || arg.startsWith(`${flag}=`));
+  return argv.some((arg) => arg === flag || arg.startsWith(`${flag}=`) ||
+    (/^-[A-Za-z]$/.test(flag) && arg.startsWith(flag) && !arg.startsWith("--")));
 }
 
 function normalizedOutput(output) {

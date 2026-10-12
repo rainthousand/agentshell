@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import { adaptiveExecOutput, measureExecOutput } from "../core/adaptive-exec-output.js";
 import { clipUtf8Bytes, compactEvidence, compactOutputPreview, redactCommandOutput } from "../core/compact-command-output.js";
 import { boundedProcessOptions, runBoundedProcess } from "../core/bounded-process.js";
 import {
@@ -7,7 +8,7 @@ import {
   summarizeHighNoiseOutput
 } from "../core/high-noise-profiles.js";
 import { fail } from "../core/output.js";
-import { newId, writeLog } from "../core/store.js";
+import { appendOperation, newId, writeLog } from "../core/store.js";
 import { summarizeLogText } from "./errors-from-log.js";
 
 const PROTOCOL_VERSION = "agentshell.exec.v1";
@@ -22,12 +23,16 @@ export async function execCommand(root, commandArgs, options = {}) {
     ...limits,
     env: options.env
   });
-  const stdoutBytes = Buffer.byteLength(execution.stdout, "utf8");
-  const safeStdout = clipUtf8Bytes(redactCommandOutput(execution.stdout), stdoutBytes);
+  const redactedStdout = redactCommandOutput(execution.stdout);
+  const redactedStderr = redactCommandOutput(execution.stderr);
+  // Let redaction expand into unused capacity while reserving diagnostic space.
   const safeStderr = clipUtf8Bytes(
-    redactCommandOutput(execution.stderr),
-    Math.max(0, execution.outputLimitBytes - Buffer.byteLength(safeStdout, "utf8"))
+    redactedStderr,
+    Math.max(Math.floor(execution.outputLimitBytes / 2), execution.outputLimitBytes - Buffer.byteLength(redactedStdout))
   );
+  const safeStdout = clipUtf8Bytes(redactedStdout, execution.outputLimitBytes - Buffer.byteLength(safeStderr));
+  const redactionTruncated = safeStdout !== redactedStdout || safeStderr !== redactedStderr;
+  const truncated = execution.truncated || redactionTruncated;
   const combined = [safeStderr, safeStdout].filter(Boolean).join("\n");
   const analyzed = summarizeLogText(combined, {
     compact: true,
@@ -38,16 +43,17 @@ export async function execCommand(root, commandArgs, options = {}) {
       sizeBytes: execution.observedBytes,
       readBytes: execution.capturedBytes,
       lineCount: countLines(combined),
-      truncated: execution.truncated
+      truncated
     }
   });
   const logRef = newId("log");
   writeLog(root, logRef, safeStdout, safeStderr);
 
   const profileSummary = prepared.matched
-    ? summarizeHighNoiseOutput(prepared.profile, combined, {
+    ? summarizeHighNoiseOutput(prepared.profile, { stdout: safeStdout, stderr: safeStderr }, {
         exitCode: execution.exitCode,
-        argv: prepared.argv
+        argv: prepared.argv,
+        truncated
       })
     : null;
   const acceptedExitCodes = prepared.profile?.successExitCodes || [0];
@@ -55,11 +61,13 @@ export async function execCommand(root, commandArgs, options = {}) {
   const evidence = compactEvidence(analyzed.errors);
   const executable = path.basename(parsed.value[0]);
   const status = execution.timedOut ? "timeout" : (ok ? "passed" : "failed");
+  const structuredStdout = prepared.profile?.family === "everyday" &&
+    ["jq", "curl"].includes(prepared.profile.id) && Buffer.byteLength(safeStdout) > 512;
   const preview = prepared.profile?.family === "go" && prepared.profile.id !== "go-run"
     ? null
-    : compactOutputPreview(safeStdout, safeStderr, { preferStderr: !ok });
+    : compactOutputPreview(structuredStdout ? "" : safeStdout, safeStderr, { preferStderr: !ok });
 
-  return {
+  const response = {
     ok,
     protocolVersion: PROTOCOL_VERSION,
     compact: true,
@@ -80,7 +88,8 @@ export async function execCommand(root, commandArgs, options = {}) {
     signal: execution.signal,
     durationMs: execution.durationMs,
     timedOut: execution.timedOut,
-    truncated: execution.truncated,
+    truncated,
+    ...(redactionTruncated ? { redactionTruncated: true } : {}),
     logRef,
     summary: {
       status,
@@ -105,6 +114,34 @@ export async function execCommand(root, commandArgs, options = {}) {
     },
     suggestedNextActions: nextActions({ execution, evidence, logRef })
   };
+  const prefix = commandArgs.slice(0, commandArgs.indexOf("--"));
+  const compact = !options.full && !prefix.includes("--full") && (options.compact === true || prefix.includes("--compact"));
+  const result = adaptiveExecOutput(response, execution, {
+    stdout: safeStdout,
+    stderr: safeStderr,
+    truncated: redactionTruncated
+  }, compact);
+  try {
+    const operationId = newId("op");
+    appendOperation(root, {
+      id: operationId,
+      type: "exec",
+      ok,
+      exitCode: execution.exitCode,
+      durationMs: execution.durationMs,
+      logRef,
+      responseMode: result.mode || "structured",
+      capturedBytes: execution.capturedBytes,
+      observedBytes: execution.observedBytes,
+      redactionTruncated,
+      ...measureExecOutput(result, execution)
+    });
+    // Attribute the emitted event without adding telemetry to the wire contract.
+    Object.defineProperty(result, "operationId", { value: operationId });
+  } catch {
+    // Optional telemetry must not change the command's exit semantics.
+  }
+  return result;
 }
 
 export function parseExecCommandArgs(values) {
@@ -117,6 +154,17 @@ export function parseExecCommandArgs(values) {
       { shellInterpolation: false },
       [{ command: "agentshell exec --compact -- <command...>", reason: "Separate AgentShell options from the executable and literal arguments" }]
     );
+  }
+  const flags = new Set(["--compact", "--full"]);
+  const valuedFlags = new Set(["--timeout-ms", "--max-output-bytes"]);
+  for (let index = 0; index < separator; index += 1) {
+    const option = args[index];
+    if (flags.has(option)) continue;
+    if (!valuedFlags.has(option)) return fail("INVALID_ARGUMENT", "Unknown exec option before --");
+    const value = args[++index];
+    if (index >= separator || typeof value !== "string" || !/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
+      return fail("INVALID_ARGUMENT", `${option} requires a positive integer before --`);
+    }
   }
   const commandArgs = args.slice(separator + 1);
   if (commandArgs.some((value) => typeof value !== "string" || value.length === 0 || value.includes("\0"))) {

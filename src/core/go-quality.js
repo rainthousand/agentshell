@@ -36,6 +36,7 @@ async function checkGoFormat(project, execute) {
   const relatedFiles = new Set();
   let durationMs = 0;
   let executionFailed = false;
+  const lifecycle = newLifecycle();
 
   for (let index = 0; index < files.length; index += GO_FORMAT_BATCH_SIZE) {
     const batch = files.slice(index, index + GO_FORMAT_BATCH_SIZE);
@@ -44,6 +45,10 @@ async function checkGoFormat(project, execute) {
     durationMs += result.durationMs || 0;
     if (result.stdout) stdout.push(result.stdout);
     if (result.stderr) stderr.push(result.stderr);
+    if (mergeLifecycle(lifecycle, result)) {
+      executionFailed = true;
+      break;
+    }
     if (result.exitCode !== 0) executionFailed = true;
     if (result.stdout.trim()) {
       for (const file of batch) {
@@ -59,6 +64,7 @@ async function checkGoFormat(project, execute) {
   }
 
   return {
+    ...lifecycle,
     exitCode: ok ? 0 : 1,
     stdout: stdout.join(""),
     stderr: stderr.join(""),
@@ -80,12 +86,18 @@ async function checkGoModules(project, execute) {
   const relatedFiles = new Set();
   let durationMs = 0;
   let failedChecks = 0;
+  const lifecycle = newLifecycle();
 
   for (const moduleRoot of modules) {
     const label = relativeLabel(project.root, moduleRoot);
     const verifyResult = await execute("go mod verify", moduleRoot);
     durationMs += verifyResult.durationMs || 0;
     appendCommandOutput(stdout, stderr, label, "go mod verify", verifyResult);
+    if (mergeLifecycle(lifecycle, verifyResult)) {
+      failedChecks += 1;
+      relatedFiles.add(relativeFile(project.root, path.join(moduleRoot, "go.mod")));
+      break;
+    }
     if (verifyResult.exitCode !== 0) {
       failedChecks += 1;
       relatedFiles.add(relativeFile(project.root, path.join(moduleRoot, "go.mod")));
@@ -98,11 +110,16 @@ async function checkGoModules(project, execute) {
     durationMs += tidy.durationMs;
     appendCommandOutput(stdout, stderr, label, "go mod tidy", tidy);
     for (const file of tidy.relatedFiles) relatedFiles.add(file);
+    if (mergeLifecycle(lifecycle, tidy)) {
+      failedChecks += 1;
+      break;
+    }
     if (tidy.exitCode !== 0) failedChecks += 1;
   }
 
   const ok = failedChecks === 0;
   return {
+    ...lifecycle,
     exitCode: ok ? 0 : 1,
     stdout: stdout.join(""),
     stderr: stderr.join(""),
@@ -133,11 +150,12 @@ async function checkModuleTidy(projectRoot, moduleRoot, execute) {
   try {
     const command = `GOWORK=off go mod tidy -modfile=${shellQuote(temporaryMod)}`;
     const result = await execute(command, moduleRoot);
-    if (result.exitCode !== 0) {
+    if (result.exitCode !== 0 || lifecycleFailed(result)) {
       const failedFiles = [relativeFile(projectRoot, goMod)];
       if (originalSum) failedFiles.push(relativeFile(projectRoot, goSum));
       return {
         ...result,
+        exitCode: result.exitCode || 1,
         relatedFiles: failedFiles
       };
     }
@@ -157,6 +175,31 @@ async function checkModuleTidy(projectRoot, moduleRoot, execute) {
   } finally {
     fs.rmSync(temporaryDirectory, { recursive: true, force: true });
   }
+}
+
+function newLifecycle() {
+  return {
+    timedOut: false, cancelled: false, cleanupIncomplete: false, truncated: false,
+    signal: null, spawnError: null, observedBytes: 0, capturedBytes: 0
+  };
+}
+
+function lifecycleFailed(result) {
+  return Boolean(result.timedOut || result.cancelled || result.cleanupIncomplete ||
+    result.truncated || result.signal || result.spawnError);
+}
+
+function mergeLifecycle(aggregate, result) {
+  for (const key of ["timedOut", "cancelled", "cleanupIncomplete", "truncated"]) {
+    aggregate[key] ||= result[key] === true;
+  }
+  aggregate.signal ||= result.signal || null;
+  aggregate.spawnError ||= result.spawnError || null;
+  for (const key of ["observedBytes", "capturedBytes"]) {
+    aggregate[key] = aggregate[key] !== null && Number.isFinite(result[key])
+      ? aggregate[key] + result[key] : null;
+  }
+  return lifecycleFailed(result);
 }
 
 function collectGoFiles(project) {

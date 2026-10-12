@@ -283,11 +283,14 @@ test("state symlinks are rejected and returned argv/output redact secrets", asyn
   const external = path.join(fixture.base, "external-state.json");
   fs.writeFileSync(external, "{}\n");
   const paths = jobPaths(fixture.root, started.job.jobId);
+  const completedState = fs.readFileSync(paths.statePath, "utf8");
   fs.rmSync(paths.statePath);
   fs.symlinkSync(external, paths.statePath);
   const unsafe = await getJobStatus(fixture.root, started.job.jobId);
   assert.equal(unsafe.ok, false);
   assert.equal(unsafe.error.code, "JOB_NOT_FOUND");
+  fs.rmSync(paths.statePath);
+  fs.writeFileSync(paths.statePath, completedState, { mode: 0o600 });
 });
 
 test("raw argv exists only in a private one-time payload consumed by the worker", async (t) => {
@@ -311,6 +314,7 @@ test("raw argv exists only in a private one-time payload consumed by the worker"
   assert.equal(fs.existsSync(payloadPath), false);
   const completedState = fs.readFileSync(paths.statePath, "utf8");
   assert.doesNotMatch(completedState, new RegExp(secret, "u"));
+  assert.equal(JSON.parse(completedState).status, "completed", completedState);
   const delta = await readJobDelta(fixture.root, started.job.jobId);
   assert.doesNotMatch(delta.output.stdout, new RegExp(secret, "u"));
   assert.match(delta.output.stdout, /\[REDACTED\]/u);
@@ -434,23 +438,30 @@ test("owned process-group identity is revalidated before a delayed force signal"
   await new Promise((resolve) => child.once("close", resolve));
 });
 
+const cleanupJobs = new Map();
+
 function workspaceFixture(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "as-job-"));
   const root = path.join(base, "workspace");
   fs.mkdirSync(root);
   fs.writeFileSync(path.join(root, "package.json"), "{}\n");
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  cleanupJobs.set(root, []);
+  t.after(async () => {
+    let clean = true;
+    for (const jobId of cleanupJobs.get(root) || []) {
+      await cancelJob(root, jobId);
+      try { await waitForStatus(root, jobId, ["completed", "failed", "cancelled", "timed_out"], 3000); }
+      catch { clean = false; }
+    }
+    cleanupJobs.delete(root);
+    if (clean) fs.rmSync(base, { recursive: true, force: true });
+    else t.diagnostic(`Retained job fixture for ownership-safe cleanup: ${base}`);
+  });
   return { base, root };
 }
 
 function registerCleanup(t, root, jobId) {
-  t.after(async () => {
-    const status = await getJobStatus(root, jobId);
-    if (status.ok && ["starting", "running"].includes(status.job.status)) {
-      await cancelJob(root, jobId);
-      await waitForStatus(root, jobId, ["completed", "failed", "cancelled", "timed_out", "lost"], 3000).catch(() => {});
-    }
-  });
+  cleanupJobs.get(root).push(jobId);
 }
 
 async function waitForStatus(root, jobId, expected, timeoutMs = 4000) {

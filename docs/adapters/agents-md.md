@@ -9,6 +9,9 @@ Projects that use an `AGENTS.md` file can opt into AgentShell by adding a short 
 
 When the `agentshell` CLI is available, prefer it for supported project inspection, failing-test repair, verification, and task-state checks.
 
+- Work from the real project root, never `$HOME` by default; run `agentshell start --compact` early.
+- Before completion, run `agentshell verify test --compact` when a supported test script exists, then `agentshell run status --compact`.
+- Raw supported commands: trusted, safe, non-sensitive local read-only operations only; host-enforced limits <=1024 bytes/20 lines predictable combined output, <=2000 ms. Unknowns deny. No bypass for summary/audit/record/structured-result/redaction/failure needs or shell composition. Keep permissions, security, startup and verification rules; higher-priority instructions win. Preserve exit status and stderr; report failures, use diagnosis, never suppress errors or expose secrets. No reruns for format/records, truncation to qualify, or fabricated savings. No AgentShell record. Agent policy, not interception. Before bypass, read `references/generic-exec.md` in the installed AgentShell skill for full gates; unavailable guidance denies bypass.
 - Run `agentshell manual --topic repair` or another focused topic if command behavior is unclear.
 - Use `agentshell understand --compact` before broad project inspection; run full `agentshell understand` only when paths or changed file names are needed.
 - Use `agentshell find <query>` for compact code search.
@@ -29,7 +32,7 @@ Current strategy/evidence snapshot: 17/17 strategy coverage, about 262 tokens/re
 
 ## Minimal Version
 
-For smaller projects, this shorter instruction is enough:
+For smaller projects, use this shorter workflow together with the startup and short-command safeguards in the drop-in section above:
 
 ```md
 When AgentShell is available, prefer `agentshell manual --topic repair` when guidance is needed, `agentshell fix test --fast --compact` for supported failing-test repairs, `agentshell diagnose test --compact` when the fix path cannot apply, focused `agentshell read`/`find` for context, `agentshell verify test` for verification, and `agentshell run status --compact` for task state. Treat AgentShell JSON as the source of truth. Current strategy/evidence snapshot: 17/17 strategy coverage, about 262 tokens/repair, and 22,112->4,459 tokens.

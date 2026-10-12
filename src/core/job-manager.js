@@ -48,6 +48,7 @@ export function jobPaths(root, jobId = null) {
 export async function startJob(root, argv, options = {}) {
   let releaseAdmission = null;
   let payloadPath = null;
+  const queuedAt = new Date().toISOString();
   try {
     rejectExternalState(options);
     const paths = jobPaths(root);
@@ -56,12 +57,13 @@ export async function startJob(root, argv, options = {}) {
     ensurePrivateDirectory(paths.agentshellDir);
     ensurePrivateDirectory(paths.jobsDir);
     releaseAdmission = await acquireAdmissionLock(paths.jobsDir);
-    recoverJobs(paths.jobsDir);
+    await recoverJobs(paths.jobsDir);
     const active = listStates(paths.jobsDir).filter((state) => isActiveState(state));
     if (active.length >= limits.maxJobs) {
       return fail("JOB_LIMIT_REACHED", `At most ${limits.maxJobs} background jobs may run concurrently`, {
         activeJobs: active.length,
-        maximumJobs: limits.maxJobs
+        maximumJobs: limits.maxJobs,
+        phase: "queued"
       });
     }
 
@@ -90,6 +92,7 @@ export async function startJob(root, argv, options = {}) {
       timedOut: false,
       cancelRequested: false,
       terminationReason: null,
+      diagnostics: { phase: "start", queuedAt, admittedAt: now },
       log: {
         segmentBytes: limits.segmentBytes,
         maxSegments: limits.maxSegments,
@@ -120,10 +123,16 @@ export async function startJob(root, argv, options = {}) {
         windowsHide: true,
         env: { ...sanitizedWorkerEnv(options.env), AGENTSHELL_JOB_WORKER: "1" }
       });
+      if (typeof worker.once === "function") {
+        await new Promise((resolve, reject) => {
+          worker.once("error", reject);
+          worker.once("spawn", resolve);
+        });
+      }
       worker.unref?.();
     } catch (error) {
       fs.rmSync(payloadPath, { force: true });
-      updateState(jobDir, instanceId, (current) => ({
+      await updateState(jobDir, instanceId, (current) => ({
         ...current,
         status: "failed",
         completedAt: new Date().toISOString(),
@@ -133,7 +142,7 @@ export async function startJob(root, argv, options = {}) {
       return fail("JOB_START_FAILED", "Unable to start the background job worker", { jobId });
     }
 
-    updateState(jobDir, instanceId, (current) => ({ ...current, workerPid: worker.pid || null }));
+    await updateState(jobDir, instanceId, (current) => ({ ...current, workerPid: current.workerPid || worker.pid || null }));
     return {
       ok: true,
       protocolVersion: JOB_PROTOCOL_VERSION,
@@ -155,8 +164,8 @@ export async function getJobStatus(root, jobId, options = {}) {
     rejectExternalState(options);
     const paths = jobPaths(root, jobId);
     let state = readState(paths.jobDir);
-    if (isActiveState(state) && !workerMatches(state) && !withinWorkerSettleGrace(state)) {
-      state = reconcileMissingWorker(paths.jobDir, state, options);
+    if (isActiveState(state) && !withinWorkerSettleGrace(state) && !workerMatches(state)) {
+      state = await reconcileMissingWorker(paths.jobDir, state, options);
     }
     return {
       ok: true,
@@ -204,7 +213,7 @@ export async function cancelJob(root, jobId, options = {}) {
   try {
     rejectExternalState(options);
     const paths = jobPaths(root, jobId);
-    const state = readState(paths.jobDir);
+    let state = readState(paths.jobDir);
     if (!isActiveState(state)) {
       return {
         ok: true,
@@ -216,8 +225,11 @@ export async function cancelJob(root, jobId, options = {}) {
         job: publicState(state)
       };
     }
-    if (!workerMatches(state) && state.status === "starting" && withinWorkerSettleGrace(state)) {
-      updateState(paths.jobDir, state.instanceId, (current) => ({ ...current, cancelRequested: true }));
+    const workerVerified = (options.verifyWorker || workerMatches)(state);
+    if (!workerVerified && state.status === "starting" && withinWorkerSettleGrace(state)) {
+      state = await updateState(paths.jobDir, state.instanceId, (current) => ({ ...current, cancelRequested: true }));
+      if (!isActiveState(state)) return finishedCancellation(state);
+      if (state.status === "running") return await signalCancellation(paths, state, options);
       discardCommandPayload(paths.jobDir);
       return {
         ok: true,
@@ -231,19 +243,21 @@ export async function cancelJob(root, jobId, options = {}) {
         pendingWorkerAcknowledgement: true
       };
     }
-    if (!workerMatches(state)) {
-      const lost = updateState(paths.jobDir, state.instanceId, (current) => ({
+    if (!workerVerified) {
+      const lost = await updateState(paths.jobDir, state.instanceId, (current) => ({
         ...current,
         status: "lost",
         completedAt: new Date().toISOString(),
         terminationReason: "worker-identity-mismatch"
       }));
+      if (lost.status !== "lost") return finishedCancellation(lost);
       return fail("JOB_IDENTITY_MISMATCH", "Refusing to signal a worker whose PID and instance cannot be verified", {
         jobId,
         status: lost.status
       });
     }
-    updateState(paths.jobDir, state.instanceId, (current) => ({ ...current, cancelRequested: true }));
+    state = await updateState(paths.jobDir, state.instanceId, (current) => ({ ...current, cancelRequested: true }));
+    if (!isActiveState(state)) return finishedCancellation(state);
     if (state.status === "starting") {
       discardCommandPayload(paths.jobDir);
       return {
@@ -254,26 +268,38 @@ export async function cancelJob(root, jobId, options = {}) {
         cancelled: true,
         jobId,
         instanceVerified: true,
+        signalSent: false,
         pendingWorkerAcknowledgement: true
       };
     }
-    try {
-      process.kill(state.workerPid, "SIGTERM");
-    } catch (error) {
-      if (error?.code !== "ESRCH") throw error;
-    }
-    return {
-      ok: true,
-      protocolVersion: JOB_PROTOCOL_VERSION,
-      schemaVersion: JOB_SCHEMA_VERSION,
-      action: "cancel",
-      cancelled: true,
-      jobId,
-      instanceVerified: true
-    };
+    return await signalCancellation(paths, state, options);
   } catch (error) {
     return jobFailure(error);
   }
+}
+
+async function signalCancellation(paths, state, options) {
+  let instanceVerified = (options.verifyWorker || workerMatches)(state);
+  let signalSent = false;
+  if (instanceVerified) {
+    try {
+      (options.signalWorker || process.kill)(state.workerPid, "SIGTERM");
+      signalSent = true;
+    } catch (error) {
+      if (error?.code !== "ESRCH") throw error;
+      instanceVerified = false;
+    }
+  }
+  // A vanished worker may still have written its terminal record. Reconcile with grace, never a raw PID fallback.
+  const latest = signalSent ? state : await reconcileMissingWorker(paths.jobDir, state, options);
+  return { ok: true, protocolVersion: JOB_PROTOCOL_VERSION, schemaVersion: JOB_SCHEMA_VERSION,
+    action: "cancel", cancelled: true, jobId: state.jobId, instanceVerified, signalSent,
+    pendingWorkerAcknowledgement: isActiveState(latest) };
+}
+
+function finishedCancellation(state) {
+  return { ok: true, protocolVersion: JOB_PROTOCOL_VERSION, schemaVersion: JOB_SCHEMA_VERSION,
+    action: "cancel", cancelled: false, reason: "already-finished", job: publicState(state) };
 }
 
 export async function runJobWorker({ root, jobId, instanceId, logWriterFactory = createLogWriter, killGraceMs = KILL_GRACE_MS }) {
@@ -281,9 +307,10 @@ export async function runJobWorker({ root, jobId, instanceId, logWriterFactory =
   let state = readState(paths.jobDir);
   if (state.instanceId !== instanceId) throw codedError("JOB_IDENTITY_MISMATCH", "Worker instance does not match persisted state");
   if (state.workerPid && state.workerPid !== process.pid) throw codedError("JOB_IDENTITY_MISMATCH", "Worker PID does not match persisted state");
+  if (!isActiveState(state)) return;
   if (state.cancelRequested) {
     discardCommandPayload(paths.jobDir);
-    updateState(paths.jobDir, instanceId, (current) => ({
+    await updateState(paths.jobDir, instanceId, (current) => ({
       ...current,
       workerPid: process.pid,
       status: "cancelled",
@@ -292,16 +319,17 @@ export async function runJobWorker({ root, jobId, instanceId, logWriterFactory =
     }));
     return;
   }
-  state = updateState(paths.jobDir, instanceId, (current) => ({
+  state = await updateState(paths.jobDir, instanceId, (current) => ({
     ...current,
     workerPid: process.pid,
-    status: "running"
+    diagnostics: { ...current.diagnostics, phase: "start", workerStartedAt: new Date().toISOString() }
   }));
+  if (!isActiveState(state)) return;
   let command;
   try {
     command = consumeCommandPayload(paths.jobDir, jobId, instanceId);
   } catch (error) {
-    updateState(paths.jobDir, instanceId, (current) => current.cancelRequested ? ({
+    await updateState(paths.jobDir, instanceId, (current) => current.cancelRequested ? ({
       ...current,
       status: "cancelled",
       completedAt: new Date().toISOString(),
@@ -318,7 +346,7 @@ export async function runJobWorker({ root, jobId, instanceId, logWriterFactory =
   }
   state = readState(paths.jobDir);
   if (state.cancelRequested) {
-    updateState(paths.jobDir, instanceId, (current) => ({
+    await updateState(paths.jobDir, instanceId, (current) => ({
       ...current,
       status: "cancelled",
       completedAt: new Date().toISOString(),
@@ -327,27 +355,37 @@ export async function runJobWorker({ root, jobId, instanceId, logWriterFactory =
     return;
   }
 
-  const writers = Object.fromEntries(STREAMS.map((stream) => [stream, logWriterFactory(paths.jobDir, stream, state.log)]));
+  let writers;
   let child = null;
+  let completion = null;
   let timeout = null;
   let forceKill = null;
   let terminationReason = null;
   let timedOut = false;
   let settled = false;
   let outputFailure = null;
+  let escalation = null;
+  let ownedMembers = [];
 
   const terminateOwnedGroup = (reason) => {
     const current = safeReadState(paths.jobDir);
     if (!current || current.instanceId !== instanceId || current.workerPid !== process.pid) return false;
-    terminationReason = reason;
+    if (terminationReason) return false;
+    terminationReason = reason === "timeout" && current.cancelRequested ? "cancelled" : reason;
+    timedOut = terminationReason === "timeout";
     if (!child?.pid) return true;
-    signalOwnedProcessGroup(child, "SIGTERM");
-    forceKill = setTimeout(() => {
-      if (ownedProcessGroupMatches(paths.jobDir, instanceId, process.pid, child.pid)) {
-        signalOwnedProcessGroup(child, "SIGKILL");
-      }
-    }, boundedInteger(killGraceMs, KILL_GRACE_MS, 25, 5_000));
-    forceKill.unref?.();
+    ownedMembers = ownedGroupMembers(child.pid, process.pid);
+    if (ownedProcessGroupMatches(paths.jobDir, instanceId, process.pid, child.pid, true)) signalOwnedProcessGroup(child, "SIGTERM");
+    escalation = new Promise((resolve) => {
+      forceKill = setTimeout(() => {
+        const current = safeReadState(paths.jobDir);
+        if (current?.instanceId === instanceId && current.workerPid === process.pid && (current.pid == null || current.pid === child.pid)) {
+          if (ownedProcessGroupMatches(paths.jobDir, instanceId, process.pid, child.pid, true)
+            || survivingOwnedMember(ownedMembers, child.pid)) signalOwnedProcessGroup(child, "SIGKILL");
+        }
+        resolve();
+      }, boundedInteger(killGraceMs, KILL_GRACE_MS, 25, 5_000));
+    });
     return true;
   };
 
@@ -362,43 +400,66 @@ export async function runJobWorker({ root, jobId, instanceId, logWriterFactory =
   };
 
   const onTerminate = () => terminateOwnedGroup("cancelled");
-  process.once("SIGTERM", onTerminate);
-  process.once("SIGINT", onTerminate);
+  process.on("SIGTERM", onTerminate);
+  process.on("SIGINT", onTerminate);
 
   try {
+    writers = Object.fromEntries(STREAMS.map((stream) => [stream, logWriterFactory(paths.jobDir, stream, state.log)]));
+    state = await updateState(paths.jobDir, instanceId, (current) => ({
+      ...current, diagnostics: { ...current.diagnostics, phase: "spawn", spawnRequestedAt: new Date().toISOString() }
+    }));
+    if (!isActiveState(state)) return;
+    if (state.cancelRequested) {
+      await updateState(paths.jobDir, instanceId, (current) => ({ ...current, status: "cancelled",
+        completedAt: new Date().toISOString(), terminationReason: "cancelled-before-start" }));
+      return;
+    }
     child = spawn(command[0], command.slice(1), {
       cwd: paths.root,
       env: sanitizedCommandEnv(process.env),
+      stdio: ["ignore", "pipe", "pipe"],
       shell: false,
       detached: process.platform !== "win32",
       windowsHide: true
     });
-    state = updateState(paths.jobDir, instanceId, (current) => ({ ...current, pid: child.pid || null }));
-    child.stdout?.on("data", (chunk) => captureOutput("stdout", chunk));
-    child.stderr?.on("data", (chunk) => captureOutput("stderr", chunk));
-    timeout = setTimeout(() => {
-      timedOut = true;
-      terminateOwnedGroup("timeout");
-    }, state.timeoutMs);
-    timeout.unref?.();
-
-    const result = await new Promise((resolve) => {
+    // Subscribe before awaiting persistence: a short-lived child may close while the state lock is busy.
+    completion = new Promise((resolve) => {
       let spawnError = null;
       child.once("error", (error) => { spawnError = error; });
       child.once("close", (code, signal) => resolve({ code, signal, spawnError }));
     });
+    const spawnedAt = child.pid ? new Date().toISOString() : null;
+    child.stdout?.on("data", (chunk) => captureOutput("stdout", chunk));
+    child.stderr?.on("data", (chunk) => captureOutput("stderr", chunk));
+    state = await updateState(paths.jobDir, instanceId, (current) => ({
+      ...current, pid: child.pid || null, status: child.pid ? "running" : "starting",
+      diagnostics: { ...current.diagnostics, phase: child.pid ? "execution" : "spawn", spawnedAt }
+    }));
+    if (state.cancelRequested) terminateOwnedGroup("cancelled");
+    timeout = setTimeout(() => {
+      terminateOwnedGroup("timeout");
+    }, state.timeoutMs);
+    timeout.unref?.();
+
+    const result = await completion;
     settled = true;
     if (timeout) clearTimeout(timeout);
-    if (forceKill) clearTimeout(forceKill);
-    const finalStatus = timedOut ? "timed_out" : terminationReason === "cancelled" ? "cancelled" : (outputFailure || result.spawnError || result.code !== 0 ? "failed" : "completed");
-    updateState(paths.jobDir, instanceId, (current) => ({
+    const executionCompletedAt = result.spawnError ? null : new Date().toISOString();
+    await updateState(paths.jobDir, instanceId, (current) => ({ ...current,
+      diagnostics: { ...current.diagnostics, phase: "persistence", executionCompletedAt }
+    }));
+    if (escalation) await escalation;
+    await updateState(paths.jobDir, instanceId, (current) => ({
       ...current,
-      status: finalStatus,
+      status: timedOut ? "timed_out" : terminationReason === "cancelled" || (!terminationReason && current.cancelRequested)
+        ? "cancelled" : (outputFailure || result.spawnError || result.code !== 0 ? "failed" : "completed"),
       exitCode: result.spawnError ? 127 : (Number.isInteger(result.code) ? result.code : null),
       signal: result.signal || null,
       timedOut,
       completedAt: new Date().toISOString(),
-      terminationReason: terminationReason || (result.spawnError ? "spawn-failed" : null),
+      terminationReason: terminationReason || (current.cancelRequested ? "cancelled" : result.spawnError ? "spawn-failed" : null),
+      diagnostics: { ...current.diagnostics, phase: "persistence", executionCompletedAt,
+        failurePhase: result.spawnError ? "spawn" : outputFailure ? "execution" : null },
       spawnError: outputFailure
         ? String(outputFailure.code || outputFailure.message || "LOG_WRITE_FAILED")
         : (result.spawnError ? String(result.spawnError.code || result.spawnError.message) : null),
@@ -410,7 +471,9 @@ export async function runJobWorker({ root, jobId, instanceId, logWriterFactory =
     }));
   } catch (error) {
     if (!settled && child?.pid) terminateOwnedGroup("worker-error");
-    updateState(paths.jobDir, instanceId, (current) => ({
+    if (escalation) await escalation;
+    if (completion) await completion;
+    await updateState(paths.jobDir, instanceId, (current) => ({
       ...current,
       status: "failed",
       exitCode: 127,
@@ -430,20 +493,46 @@ export function sourceJobWorkerScript() {
   return path.join(resolvePackageRoot(), "src", "commands", "job.js");
 }
 
-export function ownedProcessGroupMatches(jobDir, instanceId, workerPid, childPid) {
+export function ownedProcessGroupMatches(jobDir, instanceId, workerPid, childPid, allowUnpersistedPid = false) {
   const current = safeReadState(jobDir);
-  if (!current || current.instanceId !== instanceId || current.workerPid !== workerPid || current.pid !== childPid) return false;
+  if (!current || current.instanceId !== instanceId || current.workerPid !== workerPid) return false;
+  if (current.pid !== childPid && !(allowUnpersistedPid && current.pid == null)) return false;
   if (!Number.isInteger(childPid) || childPid <= 1) return false;
   try { process.kill(childPid, 0); } catch { return false; }
   if (process.platform === "win32") return true;
-  const inspected = spawnSync("ps", ["-p", String(childPid), "-o", "pgid="], {
+  const inspected = spawnSync("ps", ["-p", String(childPid), "-o", "ppid=,pgid="], {
     encoding: "utf8",
     timeout: 1000,
     shell: false,
     windowsHide: true
   });
   if (inspected.status !== 0) return false;
-  return Number(String(inspected.stdout || "").trim()) === childPid;
+  const [parent, group] = String(inspected.stdout || "").trim().split(/\s+/u).map(Number);
+  return parent === workerPid && group === childPid;
+}
+
+function processGroupSnapshot() {
+  if (process.platform === "win32") return [];
+  const result = spawnSync("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], {
+    encoding: "utf8", timeout: 1000, maxBuffer: 1024 * 1024, shell: false, windowsHide: true
+  });
+  if (result.status !== 0) return [];
+  return String(result.stdout).split("\n").flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/u.exec(line);
+    return match ? [{ pid: Number(match[1]), parent: Number(match[2]), group: Number(match[3]), birth: match[4] }] : [];
+  });
+}
+
+function ownedGroupMembers(childPid, workerPid) {
+  const members = processGroupSnapshot().filter((entry) => entry.group === childPid);
+  return members.some((entry) => entry.pid === childPid && entry.parent === workerPid) ? members : [];
+}
+
+function survivingOwnedMember(owned, group) {
+  if (owned.length === 0) return false;
+  // A surviving, birth-matched member keeps the original group ID allocated after its leader exits.
+  return processGroupSnapshot().some((entry) => entry.group === group
+    && owned.some((before) => before.pid === entry.pid && before.birth === entry.birth));
 }
 
 function validateArgv(argv) {
@@ -492,8 +581,8 @@ function ensurePrivateDirectory(directory) {
   fs.chmodSync(directory, 0o700);
 }
 
-async function acquireAdmissionLock(jobsDir) {
-  const lockPath = path.join(jobsDir, ".admission.lock");
+async function acquireAdmissionLock(jobsDir, filename = ".admission.lock") {
+  const lockPath = path.join(jobsDir, filename);
   const deadline = Date.now() + ADMISSION_LOCK_WAIT_MS;
   const lockId = crypto.randomUUID();
   while (true) {
@@ -518,7 +607,7 @@ async function acquireAdmissionLock(jobsDir) {
         }
         continue;
       }
-      if (Date.now() >= deadline) throw codedError("JOB_ADMISSION_BUSY", "Timed out waiting for the workspace job admission lock");
+      if (Date.now() >= deadline) throw codedError(filename === ".state.lock" ? "JOB_PERSISTENCE_BUSY" : "JOB_ADMISSION_BUSY", "Timed out waiting for the job state lock");
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
   }
@@ -613,12 +702,20 @@ function safeReadState(jobDir) {
   try { return readState(jobDir); } catch { return null; }
 }
 
-function updateState(jobDir, instanceId, updater) {
-  const current = readState(jobDir);
-  if (current.instanceId !== instanceId) throw codedError("JOB_IDENTITY_MISMATCH", "Persisted job instance changed");
-  const next = { ...updater(current), updatedAt: new Date().toISOString() };
-  writeJsonAtomic(path.join(jobDir, "state.json"), next);
-  return next;
+async function updateState(jobDir, instanceId, updater) {
+  const release = await acquireAdmissionLock(jobDir, ".state.lock");
+  try {
+    const current = readState(jobDir);
+    if (current.instanceId !== instanceId) throw codedError("JOB_IDENTITY_MISMATCH", "Persisted job instance changed");
+    if (!isActiveState(current)) return current;
+    const next = { ...updater(current), updatedAt: new Date().toISOString() };
+    if (!isActiveState(next) && next.diagnostics) {
+      next.diagnostics = { ...next.diagnostics, terminalFromPhase: next.diagnostics.phase,
+        phase: "terminal", persistedAt: next.updatedAt };
+    }
+    writeJsonAtomic(path.join(jobDir, "state.json"), next);
+    return next;
+  } finally { release(); }
 }
 
 function listStates(jobsDir) {
@@ -629,14 +726,14 @@ function listStates(jobsDir) {
     .filter(Boolean);
 }
 
-function recoverJobs(jobsDir) {
+async function recoverJobs(jobsDir) {
   for (const state of listStates(jobsDir)) {
-    if (!isActiveState(state) || workerMatches(state) || withinWorkerSettleGrace(state)) continue;
-    try { reconcileMissingWorker(path.join(jobsDir, state.jobId), state); } catch {}
+    if (!isActiveState(state) || withinWorkerSettleGrace(state) || workerMatches(state)) continue;
+    try { await reconcileMissingWorker(path.join(jobsDir, state.jobId), state); } catch {}
   }
 }
 
-function reconcileMissingWorker(jobDir, observed, options = {}) {
+async function reconcileMissingWorker(jobDir, observed, options = {}) {
   const latest = readState(jobDir);
   const markerPath = path.join(jobDir, "reconcile.json");
   if (!isActiveState(latest) || workerMatches(latest)) {
@@ -662,7 +759,7 @@ function reconcileMissingWorker(jobDir, observed, options = {}) {
   }
   const missingSince = Date.parse(marker.workerMissingSince);
   if (now - missingSince < graceMs) return latest;
-  const reconciled = updateState(jobDir, observed.instanceId, (current) => {
+  const reconciled = await updateState(jobDir, observed.instanceId, (current) => {
     if (!isActiveState(current)) return current;
     return {
       ...current,
@@ -879,6 +976,7 @@ function publicState(state) {
     timedOut: state.timedOut,
     cancelRequested: state.cancelRequested,
     terminationReason: state.terminationReason,
+    diagnostics: state.diagnostics || null,
     log: state.log
   };
 }
@@ -951,6 +1049,7 @@ function codedError(code, message) {
 function jobFailure(error) {
   return fail(error?.code || "JOB_OPERATION_FAILED", error?.message || "Job operation failed", {
     shellInterpolation: false,
+    phase: error?.code === "JOB_ADMISSION_BUSY" ? "queued" : error?.code === "JOB_PERSISTENCE_BUSY" ? "persistence" : null,
     stateLocation: "<workspace>/.agentshell/jobs"
   });
 }

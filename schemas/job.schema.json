@@ -20,6 +20,23 @@
         "action": { "enum": ["start", "status", "delta", "cancel"] }
       }
     },
+    "diagnostics": {
+      "type": ["object", "null"],
+      "required": ["phase"],
+      "properties": {
+        "phase": { "enum": ["queued", "start", "spawn", "execution", "persistence", "terminal"] },
+        "queuedAt": { "type": "string", "format": "date-time" },
+        "admittedAt": { "type": "string", "format": "date-time" },
+        "workerStartedAt": { "type": "string", "format": "date-time" },
+        "spawnRequestedAt": { "type": "string", "format": "date-time" },
+        "spawnedAt": { "type": ["string", "null"], "format": "date-time" },
+        "executionCompletedAt": { "type": ["string", "null"], "format": "date-time" },
+        "persistedAt": { "type": "string", "format": "date-time" },
+        "terminalFromPhase": { "enum": ["queued", "start", "spawn", "execution", "persistence"] },
+        "failurePhase": { "enum": ["spawn", "execution", null] }
+      },
+      "additionalProperties": false
+    },
     "job": {
       "type": "object",
       "required": ["jobId", "status", "argv", "startedAt", "updatedAt", "timeoutMs", "timedOut", "cancelRequested", "log"],
@@ -37,6 +54,7 @@
         "timedOut": { "type": "boolean" },
         "cancelRequested": { "type": "boolean" },
         "terminationReason": { "type": ["string", "null"] },
+        "diagnostics": { "$ref": "#/$defs/diagnostics" },
         "log": {
           "type": "object",
           "required": ["segmentBytes", "maxSegments", "stdoutBytes", "stderrBytes"],
@@ -54,7 +72,7 @@
     "start": { "allOf": [{ "$ref": "#/$defs/base" }, { "type": "object", "properties": { "action": { "const": "start" }, "job": { "$ref": "#/$defs/job" }, "cursor": { "type": "string" } }, "required": ["job", "cursor"] }] },
     "status": { "allOf": [{ "$ref": "#/$defs/base" }, { "type": "object", "properties": { "action": { "const": "status" }, "job": { "$ref": "#/$defs/job" } }, "required": ["job"] }] },
     "delta": { "allOf": [{ "$ref": "#/$defs/base" }, { "type": "object", "properties": { "action": { "const": "delta" }, "job": { "$ref": "#/$defs/job" }, "output": { "type": "object", "properties": { "stdout": { "type": "string" }, "stderr": { "type": "string" } }, "required": ["stdout", "stderr"], "additionalProperties": false }, "cursor": { "type": "string" }, "bytesRead": { "type": "integer" }, "truncated": { "type": "boolean" }, "hasMore": { "type": "boolean" } }, "required": ["job", "output", "cursor", "bytesRead", "truncated", "hasMore"] }] },
-    "cancel": { "allOf": [{ "$ref": "#/$defs/base" }, { "type": "object", "properties": { "action": { "const": "cancel" }, "cancelled": { "type": "boolean" }, "jobId": { "type": "string" }, "instanceVerified": { "type": "boolean" } }, "required": ["cancelled"] }] },
+    "cancel": { "allOf": [{ "$ref": "#/$defs/base" }, { "type": "object", "properties": { "action": { "const": "cancel" }, "cancelled": { "type": "boolean" }, "jobId": { "type": "string" }, "instanceVerified": { "type": "boolean" }, "signalSent": { "type": "boolean" }, "pendingWorkerAcknowledgement": { "type": "boolean" }, "job": { "$ref": "#/$defs/job" } }, "required": ["cancelled"] }] },
     "failure": {
       "type": "object",
       "required": ["ok", "error"],

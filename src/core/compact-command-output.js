@@ -8,9 +8,16 @@ const MAX_PREVIEW_CHARS = 900;
 const MAX_PREVIEW_LINES = 8;
 
 export function redactCommandOutput(value) {
+  const text = stripControlCharacters(String(value || "")).replace(
+    /("(?:api[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret)"\s*:\s*)"(?:\\.|[^"\\])*(?:"|\\?$)/gi,
+    '$1"[REDACTED]"'
+  );
   return SECRET_PATTERNS.reduce(
-    (text, pattern) => text.replace(pattern, (_match, prefix, suffix = "") => `${prefix}[REDACTED]${suffix}`),
-    stripControlCharacters(String(value || ""))
+    (text, pattern) => text.replace(pattern, (...args) => {
+      const captures = args.slice(1, -2);
+      return `${captures[0]}[REDACTED]${captures[1] || ""}`;
+    }),
+    text
   );
 }
 

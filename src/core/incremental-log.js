@@ -55,6 +55,11 @@ function readWithCursor(root, absoluteFile, cursorId, cursorFile, maxBytes, expl
     const buffer = Buffer.alloc(bytesToRead);
     const rawBytesRead = bytesToRead > 0 ? fs.readSync(fd, buffer, 0, bytesToRead, offset) : 0;
     const bytesRead = completeUtf8PrefixLength(buffer.subarray(0, rawBytesRead));
+    if (bytesRead === 0 && rawBytesRead === maxBytes && maxBytes < utf8SequenceLength(buffer[0])) {
+      const error = new Error("maxBytes is too small for the next UTF-8 character; use at least 4 bytes");
+      error.code = "INVALID_MAX_BYTES";
+      throw error;
+    }
     const nextOffset = offset + bytesRead;
     const after = fs.fstatSync(fd);
     const moreAvailable = after.size > nextOffset;

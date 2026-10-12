@@ -13,7 +13,10 @@ export async function readBatch(root, targets, options = {}) {
 }
 
 function readOne(root, target, readOptions) {
-  if (target.mode === "lines") return readFileRange(root, target.file, target.value, readOptions);
+  if (target.mode === "lines") return readFileRange(root, target.file, target.value, {
+    ...readOptions,
+    allowRangeWindow: true
+  });
   if (target.mode === "around") return readFileAround(root, target.file, target.value, readOptions);
   if (target.mode === "head") return readFileHead(root, target.file, target.value, readOptions);
   return readFileTail(root, target.file, target.value, readOptions);

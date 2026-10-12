@@ -14,6 +14,10 @@ export function registryPath(options = {}) {
 }
 
 export function registerWorkspace(root, options = {}) {
+  const refreshIntervalMs = options.refreshIntervalMs ?? 0;
+  if (!Number.isInteger(refreshIntervalMs) || refreshIntervalMs < 0 || refreshIntervalMs > 60_000) {
+    throw new RangeError("refreshIntervalMs must be an integer between 0 and 60000");
+  }
   const resolvedRoot = canonicalPath(root);
   if (isManagedPluginRoot(resolvedRoot, options)) {
     return {
@@ -23,6 +27,12 @@ export function registerWorkspace(root, options = {}) {
       lastSeenAt: new Date().toISOString(),
       ignored: true
     };
+  }
+  // Registry writes are atomic. Reuse a recent, fully valid heartbeat without
+  // taking the writer lock; command events and operation evidence remain separate.
+  if (refreshIntervalMs > 0) {
+    const recent = recentRegistration(resolvedRoot, options, refreshIntervalMs);
+    if (recent) return recent;
   }
   return withRegistryLock(options, () => {
     const entries = readRegistryEntries(options, { repair: false });
@@ -47,6 +57,29 @@ export function registerWorkspace(root, options = {}) {
   });
 }
 
+function recentRegistration(root, options, intervalMs) {
+  try {
+    const file = registryPath(options);
+    if ((fs.statSync(file).mode & 0o777) !== 0o600
+      || (fs.statSync(path.dirname(file)).mode & 0o777) !== 0o700) return null;
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (parsed?.version !== REGISTRY_VERSION || !Array.isArray(parsed.workspaces)) return null;
+    const entries = parsed.workspaces;
+    const matches = entries.filter((entry) => entry?.root === root);
+    if (matches.length !== 1) return null;
+    const entry = matches[0];
+    const age = Date.now() - Date.parse(entry.lastSeenAt);
+    if (!Number.isFinite(age) || age < 0 || age >= intervalMs) return null;
+    // Do not postpone repair of malformed or duplicate entries in the registry.
+    const normalized = readRegistryEntries(options, { repair: false, document: parsed });
+    if (normalized.length !== entries.length
+      || normalized.some((item, index) => !sameEntry(entries[index], item))) return null;
+    return normalized.find((item) => item.root === root) || null;
+  } catch {
+    return null;
+  }
+}
+
 export function readRegisteredWorkspaces(options = {}) {
   const entries = withRegistryLock(options, () => readRegistryEntries(options, { repair: true }));
   return entries.filter((entry) => (
@@ -67,15 +100,15 @@ function canonicalPath(value) {
   try { return fs.realpathSync.native(value); } catch { return path.resolve(value); }
 }
 
-function readRegistryEntries(options, { repair }) {
+function readRegistryEntries(options, { repair, document }) {
   const file = registryPath(options);
-  if (!fs.existsSync(file)) return [];
-
-  let parsed;
-  try {
-    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return [];
+  let parsed = document;
+  if (document === undefined) {
+    try {
+      parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      return [];
+    }
   }
 
   const source = Array.isArray(parsed?.workspaces) ? parsed.workspaces : [];

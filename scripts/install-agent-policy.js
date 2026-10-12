@@ -7,6 +7,8 @@ const START = "<!-- agentshell-policy:start -->";
 const END = "<!-- agentshell-policy:end -->";
 const DEFAULT_TARGET = path.join(os.homedir(), ".codex", "AGENTS.md");
 
+export const SHORT_COMMAND_POLICY = "- Raw supported commands: trusted, safe, non-sensitive local read-only operations only; host-enforced limits <=1024 bytes/20 lines predictable combined output, <=2000 ms. Unknowns deny. No bypass for summary/audit/record/structured-result/redaction/failure needs or shell composition. Keep permissions, security, startup and verification rules; higher-priority instructions win. Preserve exit status and stderr; report failures, use diagnosis, never suppress errors or expose secrets. No reruns for format/records, truncation to qualify, or fabricated savings. No AgentShell record. Agent policy, not interception. Before bypass, read `references/generic-exec.md` in the installed AgentShell skill for full gates; unavailable guidance denies bypass.";
+
 const POLICY = [
   START,
   "# AgentShell Default Policy",
@@ -23,7 +25,8 @@ const POLICY = [
   "- Use `agentshell run status --compact` to inspect task state, rollback guidance, command count, and token estimates.",
   "- Use `agentshell read <file> --lines A:B` or `agentshell read <file> --around <query>` instead of reading whole large files.",
   "- Use `agentshell log get <logRef> --tail N` only when compact summaries are insufficient.",
-  "- Treat AgentShell JSON as the source of truth; fall back to ordinary shell commands only when AgentShell does not support the needed action.",
+  "- Treat AgentShell JSON as the source of truth; ordinary shell execution is allowed for unsupported actions or the explicit short-command exception below.",
+  SHORT_COMMAND_POLICY,
   "- Keep MCP deferred; the local AgentShell CLI/plugin flow is canonical.",
   "",
   "Recommended first pass:",

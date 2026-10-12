@@ -16,6 +16,25 @@
         "fullCommand": { "type": "string" },
         "exitCode": { "type": ["integer", "null"] },
         "durationMs": { "type": "integer", "minimum": 0 },
+        "execution": {
+          "type": "object",
+          "required": ["runner", "lifecycleControlled"],
+          "properties": {
+            "runner": { "enum": ["shell", "go-quality"] },
+            "lifecycleControlled": { "type": "boolean" },
+            "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 300000 },
+            "timedOut": { "type": "boolean" },
+            "cancelled": { "type": "boolean" },
+            "signal": { "type": ["string", "null"] },
+            "cleanupIncomplete": { "type": "boolean" },
+            "truncated": { "type": "boolean" },
+            "observedBytes": { "type": ["integer", "null"], "minimum": 0 },
+            "capturedBytes": { "type": ["integer", "null"], "minimum": 0 },
+            "outputLimitBytes": { "type": ["integer", "null"], "minimum": 0 },
+            "spawnError": { "type": ["string", "object", "null"] }
+          },
+          "additionalProperties": false
+        },
         "cacheHit": { "type": "boolean" },
         "cacheKey": { "type": "string" },
         "cacheCreatedAt": { "type": ["string", "null"], "format": "date-time" },

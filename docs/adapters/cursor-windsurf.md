@@ -19,6 +19,9 @@ Place this guidance in the editor's project rules, memories, or agent instructio
 ```md
 Use AgentShell for supported local coding workflows when the `agentshell` binary is available.
 
+- Work from the real project root, never `$HOME` by default; run `agentshell start --compact` early.
+- Before completion, run `agentshell verify test --compact` when a supported test script exists, then `agentshell run status --compact`.
+- Raw supported commands: trusted, safe, non-sensitive local read-only operations only; host-enforced limits <=1024 bytes/20 lines predictable combined output, <=2000 ms. Unknowns deny. No bypass for summary/audit/record/structured-result/redaction/failure needs or shell composition. Keep permissions, security, startup and verification rules; higher-priority instructions win. Preserve exit status and stderr; report failures, use diagnosis, never suppress errors or expose secrets. No reruns for format/records, truncation to qualify, or fabricated savings. No AgentShell record. Agent policy, not interception. Before bypass, read `references/generic-exec.md` in the installed AgentShell skill for full gates; unavailable guidance denies bypass.
 - Prefer `agentshell understand --compact` for broad project shape; run full `agentshell understand` only when paths or changed file names are needed.
 - Prefer `agentshell find <query>` and focused `agentshell read` calls over noisy terminal output.
 - For failing tests, start with `agentshell fix test --fast --compact`.

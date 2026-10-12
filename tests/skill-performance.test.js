@@ -49,7 +49,7 @@ test("AgentShell main skill stays a small routing index with linked references",
   const report = analyzeSkill("skills/agentshell");
 
   assert.equal(report.ok, true);
-  assert.ok(report.skill.estimatedTokens <= 800, `main skill is ${report.skill.estimatedTokens} estimated tokens`);
+  assert.ok(report.skill.estimatedTokens <= 750, `main skill is ${report.skill.estimatedTokens} estimated tokens`);
   assert.ok(report.references.count >= 8);
   assert.deepEqual(report.references.missingLinkedPaths, []);
   assert.ok(report.references.linkedPaths.includes("references/safety-and-fallback.md"));
