@@ -48,7 +48,7 @@ test("workspace audit and Go locator are public CLI contracts", () => {
   assert.doesNotMatch(audited.stdout, new RegExp(escapeRegExp(parent)));
 
   const located = invoke(first, ["go", "locate", "generated", "--kind", "pb", "--compact"]);
-  assert.equal(located.status, 0, located.stderr);
+  assert.equal(located.status, 0, located.stderr || located.stdout);
   const go = JSON.parse(located.stdout);
   assert.equal(go.protocolVersion, "agentshell.go-locate.v1");
   assert.equal(go.results[0].file, "generated.pb.go");
@@ -58,7 +58,7 @@ test("background job lifecycle is available through the public CLI", async () =>
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentshell-job-cli-"));
   fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "fixture" }));
   const started = invoke(root, ["job", "start", "--timeout-ms", "5000", "--", process.execPath, "-e", "console.log('ready')"]);
-  assert.equal(started.status, 0, started.stderr);
+  assert.equal(started.status, 0, started.stderr || started.stdout);
   const start = JSON.parse(started.stdout);
   assert.equal(start.protocolVersion, "agentshell.job.v1");
   const jobId = start.job.jobId;
@@ -87,7 +87,7 @@ test("read failures use a non-zero exit code and job telemetry omits argv secret
 
   const secret = "ultra-secret-telemetry-value";
   const started = invoke(root, ["job", "start", "--", process.execPath, "-e", "process.exit(0)", "--password", secret]);
-  assert.equal(started.status, 0, started.stderr);
+  assert.equal(started.status, 0, started.stderr || started.stdout);
   const events = fs.readFileSync(path.join(root, ".agentshell", "events.jsonl"), "utf8");
   assert.doesNotMatch(events, new RegExp(secret));
   assert.match(events, /<argv-redacted>/);
@@ -102,7 +102,11 @@ function makeGitRoot(parent, name) {
 }
 
 function invoke(root, args) {
-  return spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: "utf8", timeout: 30_000 });
+  const home = path.join(root, ".test-home");
+  fs.mkdirSync(home, { recursive: true });
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  delete env.AGENTSHELL_PACKAGE_ROOT;
+  return spawnSync(process.execPath, [cli, ...args], { cwd: root, env, encoding: "utf8", timeout: 30_000 });
 }
 
 function escapeRegExp(value) {

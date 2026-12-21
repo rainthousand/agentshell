@@ -215,7 +215,8 @@ function resolveConsumerId(value) {
   return process.env.AGENTSHELL_LOG_CONSUMER_ID
     || process.env.CODEX_THREAD_ID
     || process.env.CODEX_SESSION_ID
-    || null;
+    // CLI calls must retain progress even outside an agent session.
+    || "agentshell-log-delta-default";
 }
 
 function quoteArgument(value) {

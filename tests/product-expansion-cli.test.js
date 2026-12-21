@@ -34,17 +34,25 @@ test("generic exec is available through the public CLI", () => {
 
 test("log delta CLI returns only newly appended output", () => {
   const root = tempProject();
+  const env = { ...process.env };
+  for (const key of ["AGENTSHELL_LOG_CONSUMER_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"]) delete env[key];
+  const invokeDelta = () => spawnSync(process.execPath, [cli, "log", "delta", "service.log", "--compact"], {
+    cwd: root, encoding: "utf8", env
+  });
   fs.writeFileSync(path.join(root, "service.log"), "service ready\n");
 
-  const first = JSON.parse(invoke(root, ["log", "delta", "service.log", "--compact"]).stdout);
+  const firstRun = invokeDelta();
+  assert.equal(firstRun.status, 0, firstRun.stderr);
+  const first = JSON.parse(firstRun.stdout);
   fs.appendFileSync(path.join(root, "service.log"), "Error: backend unavailable\n");
-  const secondRun = invoke(root, ["log", "delta", "service.log", "--compact"]);
+  const secondRun = invokeDelta();
 
   assert.equal(secondRun.status, 0, secondRun.stderr);
   const second = JSON.parse(secondRun.stdout);
   assert.equal(second.cursor.previousOffset, first.cursor.nextOffset);
   assert.equal(second.summary.newBytes, Buffer.byteLength("Error: backend unavailable\n"));
   assert.equal(JSON.stringify(second).includes("service ready"), false);
+  assert.equal(JSON.parse(invokeDelta().stdout).summary.newBytes, 0);
 });
 
 test("coverage ingest CLI accepts a privacy-safe adapter batch", () => {

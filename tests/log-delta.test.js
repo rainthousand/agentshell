@@ -33,6 +33,43 @@ test("log delta reads only bytes appended after the persisted cursor", async () 
   assert.deepEqual(idle.statusChanges, []);
 });
 
+test("CLI consumer defaults persist without session variables and preserve overrides", async () => {
+  const moduleUrl = new URL("../src/commands/log-delta.js", import.meta.url).href;
+  const source = `
+    import assert from "node:assert/strict";
+    import { parseLogDeltaOptions } from ${JSON.stringify(moduleUrl)};
+    for (const key of ["AGENTSHELL_LOG_CONSUMER_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"]) delete process.env[key];
+    const consumer = (options = {}) => parseLogDeltaOptions("service.log", options).value.consumerId;
+    const fallback = consumer();
+    assert.ok(fallback);
+    assert.equal(consumer({ consumerId: null }), null);
+    assert.equal(consumer({ consumerId: false }), null);
+    process.env.CODEX_SESSION_ID = "session";
+    assert.equal(consumer(), "session");
+    process.env.CODEX_THREAD_ID = "thread";
+    assert.equal(consumer(), "thread");
+    process.env.AGENTSHELL_LOG_CONSUMER_ID = "environment";
+    assert.equal(consumer(), "environment");
+    assert.equal(consumer({ consumerId: "explicit" }), "explicit");
+    assert.notEqual(consumer(), fallback);
+  `;
+  await runNode(source, []);
+});
+
+test("log delta supports explicit stateless cursors without persisting progress", async () => {
+  const root = fixture("stateless.log", "server ready\n");
+  const options = { consumerId: null };
+  const first = await logDelta(root, "stateless.log", options);
+  const repeated = await logDelta(root, "stateless.log", options);
+  assert.equal(repeated.cursor.previousOffset, 0);
+  assert.equal(repeated.summary.newBytes, first.summary.newBytes);
+  fs.appendFileSync(path.join(root, "stateless.log"), "retrying\n");
+  const next = await logDelta(root, "stateless.log", { ...options, cursor: first.cursor.token });
+  assert.equal(next.cursor.previousOffset, first.cursor.nextOffset);
+  assert.equal(next.summary.newBytes, Buffer.byteLength("retrying\n"));
+  assert.equal(fs.existsSync(path.join(root, ".agentshell", "log-cursors")), false);
+});
+
 test("log delta detects copy-truncation and resumes at byte zero", async () => {
   const root = fixture("watch.log", `${"previous output\n".repeat(20)}server ready\n`);
   const first = await logDelta(root, "watch.log", {});

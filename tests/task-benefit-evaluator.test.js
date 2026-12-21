@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { runBoundedProcess } from "../src/core/bounded-process.js";
 import {
   categorizeSessionAudit, distribution, inspectCommandResult, parseOptions,
   responseHasExactLine, runTaskBenefitEvaluation, summarizePairs
@@ -165,8 +166,28 @@ test("missing failure detail requires a validated log reference, never suggested
   assert.ok(seen.every(argv => !argv.includes("DO_NOT_EXECUTE") && !argv.includes("../../private")));
 });
 
-test("four-case isolated smoke compares exact semantic answers and all responses", { timeout: 90000 }, async () => {
-  const report = await runTaskBenefitEvaluation({ repetitions: 1 });
+test("four-case isolated smoke compares exact semantic answers and all responses", { timeout: 90000 }, async t => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "task-benefit-path-"));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  const locate = name => {
+    const found = spawnSync("which", [name], { encoding: "utf8", timeout: 2000 });
+    assert.equal(found.status, 0, `benchmark requires ${name}: ${found.stderr}`);
+    return found.stdout.trim();
+  };
+  // Model a fresh runner without developer-installed tools on its PATH.
+  for (const name of ["node", "npm", "cat", "sed", "sh", "git"]) {
+    fs.symlinkSync(name === "node" ? process.execPath : locate(name), path.join(bin, name));
+  }
+  const runCommand = (argv, cwd, options) => runBoundedProcess(argv, cwd, {
+    ...options, env: { ...options.env, PATH: bin }
+  });
+  const missing = await runTaskBenefitEvaluation({ repetitions: 1, scenarios: ["search-read-edit-verify"] }, { runCommand });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.summary.eligiblePairs, 0);
+  assert.equal(missing.pairs[0].raw.failure, "command-spawn-failed");
+  assert.equal(missing.pairs[0].raw.events.at(-1).step, "search");
+  fs.symlinkSync(locate("rg"), path.join(bin, "rg"));
+  const report = await runTaskBenefitEvaluation({ repetitions: 1 }, { runCommand });
   assert.equal(report.pairs.length, 4);
   for (const sample of report.pairs) {
     assert.equal(sample.sameInitialSnapshot, true, sample.scenario);

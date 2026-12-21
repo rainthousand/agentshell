@@ -27,6 +27,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22.x"
+          cache: false
       - name: Prepare test-only standalone launcher
         run: node scripts/prepare-test-standalone.js
       - name: Test fast runtime compatibility
@@ -42,6 +46,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20.20.2
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22.x"
+          cache: false
       - name: Prepare test-only standalone launcher
         run: node scripts/prepare-test-standalone.js
       - name: Run integration tests once
@@ -58,11 +66,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20.20.2
+      - name: Install raw benchmark search dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ripgrep
       - name: Run benchmark contracts outside the compatibility matrix
         run: npm run test:benchmark
 
   quality-gates:
-    runs-on: ubuntu-latest
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -100,6 +112,11 @@ jobs:
         run: npm run quality:skill
       - name: Validate performance SLA contract
         run: npm run performance:sla:gate
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.2.20
+      - name: Build native runtime required by delivery readiness
+        run: node scripts/build-standalone.js
       - name: Run product readiness gates
         run: npm run product:readiness -- --heavy --dry-run --compact
       - name: Validate release metadata

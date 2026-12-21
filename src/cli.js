@@ -9,6 +9,11 @@ main().catch((error) => {
 });
 
 async function main() {
+  if (process.env.AGENTSHELL_JOB_WORKER === "1" && command === "job" && args[1] === "__worker") {
+    const { runInternalJobWorker } = await import("./commands/job.js");
+    await runInternalJobWorker(args.slice(2));
+    return;
+  }
   if (command === "--version" || command === "-v" || command === "version") {
     printJson({
       ok: true,

@@ -489,8 +489,19 @@ export async function runJobWorker({ root, jobId, instanceId, logWriterFactory =
   }
 }
 
-export function sourceJobWorkerScript() {
-  return path.join(resolvePackageRoot(), "src", "commands", "job.js");
+export function sourceJobWorkerScript(entrypoint = process.argv[1]) {
+  if (!entrypoint) throw new Error("Source job worker requires a runtime entrypoint");
+  let candidate = path.dirname(path.resolve(entrypoint));
+  // Anchor source workers to the running checkout, not an installed plugin cache.
+  while (true) {
+    if (fs.existsSync(path.join(candidate, ".codex-plugin", "plugin.json"))) {
+      return path.join(resolvePackageRoot({ packageRoot: candidate }), "src", "commands", "job.js");
+    }
+    const parent = path.dirname(candidate);
+    if (parent === candidate) break;
+    candidate = parent;
+  }
+  throw new Error("AgentShell source package root was not found from the runtime entrypoint");
 }
 
 export function ownedProcessGroupMatches(jobDir, instanceId, workerPid, childPid, allowUnpersistedPid = false) {

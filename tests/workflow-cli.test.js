@@ -71,7 +71,7 @@ test("verify go exposes structured selectors without shell interpolation", () =>
     "verify", "go", "--packages", "./...", "--run", "^TestValue$",
     "--count", "1", "--timeout", "30s", "--compact"
   ]);
-  assert.equal(verified.status, 0, verified.stderr);
+  assert.equal(verified.status, 0, verified.stderr || verified.stdout);
   const result = JSON.parse(verified.stdout);
   assert.equal(result.protocolVersion, "agentshell.verify-go.v1");
   assert.equal(result.ok, true);

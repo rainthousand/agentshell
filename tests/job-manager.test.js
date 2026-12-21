@@ -49,6 +49,33 @@ test("job lifecycle persists private state and supports cursor deltas", async (t
   }
 });
 
+for (const entryStyle of ["source", "native-style"]) {
+  test(`${entryStyle} internal worker dispatch completes jobs and captures output`, async (t) => {
+    const fixture = workspaceFixture(t);
+    const home = path.join(fixture.base, "home");
+    fs.mkdirSync(home);
+    const cli = fileURLToPath(new URL("../src/cli.js", import.meta.url));
+    const started = await startJob(fixture.root, [process.execPath, "-e", "console.log('worker-dispatch-ok')"], {
+      timeoutMs: 15_000,
+      spawn(executable, args, options) {
+        assert.equal(args[1], "__worker");
+        const env = { ...options.env, HOME: home, USERPROFILE: home };
+        delete env.AGENTSHELL_PACKAGE_ROOT;
+        // SEA re-enters the CLI as `job __worker`, rather than executing job.js.
+        const workerArgs = entryStyle === "source" ? args : [cli, "job", ...args.slice(1)];
+        return spawn(executable, workerArgs, { ...options, env });
+      }
+    });
+    assert.equal(started.ok, true, JSON.stringify(started));
+    registerCleanup(t, fixture.root, started.job.jobId);
+    const completed = await waitForStatus(fixture.root, started.job.jobId, ["completed"], 15_000);
+    assert.equal(completed.job.exitCode, 0);
+    const delta = await readJobDelta(fixture.root, started.job.jobId);
+    assert.equal(delta.ok, true);
+    assert.equal(delta.output.stdout, "worker-dispatch-ok\n");
+  });
+}
+
 test("stdout and stderr logs rotate within configured bounds", async (t) => {
   const fixture = workspaceFixture(t);
   const script = "process.stdout.write('o'.repeat(7000)); process.stderr.write('e'.repeat(7000))";
@@ -391,6 +418,9 @@ test("source workers resolve from the active package root, never an unrelated pl
   assert.equal(started.ok, true);
   const expected = fileURLToPath(new URL("../src/commands/job.js", import.meta.url));
   assert.equal(sourceJobWorkerScript(), expected);
+  assert.equal(sourceJobWorkerScript(fileURLToPath(new URL("../src/cli.js", import.meta.url))), expected);
+  assert.equal(sourceJobWorkerScript(expected), expected);
+  assert.throws(() => sourceJobWorkerScript(path.join(fixture.root, "unrelated.js")), /source package root was not found/);
   assert.equal(spawnedArgs[0], expected);
   assert.equal(spawnedArgs[0].startsWith(fakeCache), false);
 });

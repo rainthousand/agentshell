@@ -73,7 +73,11 @@ function usageFailure(message) {
 
 async function workerEntry() {
   if (process.env.AGENTSHELL_JOB_WORKER !== "1" || process.argv[2] !== "__worker") return;
-  const values = process.argv.slice(3);
+  await runInternalJobWorker(process.argv.slice(3));
+}
+
+export async function runInternalJobWorker(values) {
+  if (process.env.AGENTSHELL_JOB_WORKER !== "1") throw new Error("Internal job worker is not enabled");
   const rootIndex = values.indexOf("--root");
   const jobIndex = values.indexOf("--job");
   const instanceIndex = values.indexOf("--instance");
