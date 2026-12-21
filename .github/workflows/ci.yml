@@ -110,13 +110,13 @@ jobs:
         run: npm run quality:compact-semantic
       - name: Enforce AgentShell skill context budget
         run: npm run quality:skill
-      - name: Validate performance SLA contract
-        run: npm run performance:sla:gate
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.2.20
       - name: Build native runtime required by delivery readiness
         run: node scripts/build-standalone.js
+      - name: Validate built runtime performance SLA contract
+        run: npm run performance:sla:gate
       - name: Run product readiness gates
         run: npm run product:readiness -- --heavy --dry-run --compact
       - name: Validate release metadata

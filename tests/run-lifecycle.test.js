@@ -41,6 +41,57 @@ test("parallel fast git commands survive an event-loop stall after exit", { skip
   }
 });
 
+test("drain expiry yields to delayed close after a stall following drain arm", { skip: process.platform === "win32" }, async (t) => {
+  const originalEmit = ChildProcess.prototype.emit;
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  const code = "console.log('main')";
+  const timers = new Set();
+  let child, stalled = false, closeHeld = false, closeDelivered = false;
+  const later = (callback, delay) => {
+    const timer = setTimeout(callback, delay);
+    timers.add(timer);
+  };
+  const emitMock = t.mock.method(ChildProcess.prototype, "emit", function (event, ...args) {
+    if (this.spawnargs?.[0] !== process.execPath || this.spawnargs[2] !== code) {
+      return originalEmit.call(this, event, ...args);
+    }
+    child = this;
+    if (event === "close") {
+      closeHeld = true;
+      later(() => {
+        closeDelivered = true;
+        originalEmit.call(this, event, ...args);
+      }, 700);
+      return true;
+    }
+    const emitted = originalEmit.call(this, event, ...args);
+    if (event === "exit") {
+      // Exit handlers queue drain arm first; this timer stalls only after that check phase.
+      later(() => {
+        stalled = true;
+        Atomics.wait(sleeper, 0, 0, 650);
+      }, 100);
+    }
+    return emitted;
+  });
+  try {
+    const result = await runBoundedProcess([process.execPath, "-e", code], cwd, { handleSignals: false });
+    const diagnostic = JSON.stringify(result);
+    assert.equal(stalled, true, diagnostic);
+    assert.equal(closeHeld, true, diagnostic);
+    assert.equal(closeDelivered, true, diagnostic);
+    assert.equal(child.stdout.readableEnded, true);
+    assert.equal(child.stderr.readableEnded, true);
+    assert.equal(result.stdout, "main\n", diagnostic);
+    assert.equal(result.exitCode, 0, diagnostic);
+    assert.equal(result.cleanupIncomplete, false, diagnostic);
+    assert.equal(result.cleanupVerified, true, diagnostic);
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+    emitMock.mock.restore();
+  }
+});
+
 for (const mode of ["shell", "argv"]) {
 const runShell = mode === "shell" ? (command, cwd, options) => shellRunner(command, cwd, options) : runBoundedProcess;
 const command = code => mode === "shell" ? `${quote(process.execPath)} -e ${quote(code)}` : [process.execPath, "-e", code];

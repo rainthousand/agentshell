@@ -22,6 +22,7 @@ export function superviseProcess(command, args, cwd, options = {}) {
     let child, timeout, progress, drain, drainArm, escalation, deadline;
     let settled = false, closed = false, exited = false, stopping = false;
     let escalationDone = false, timedOut = false, cancelled = false, cleanupIncomplete = false;
+    let cleanupReason = null;
     let exitCode = null, signal = null, spawnError = null, cancellationSignal = null;
     let initialMembers = [];
     let processGroupInspection = "unavailable";
@@ -52,6 +53,7 @@ export function superviseProcess(command, args, cwd, options = {}) {
         stdout: out.toString("utf8"), stderr: err.toString("utf8"),
         durationMs: Date.now() - started, timedOut, cancelled,
         signal: cancellationSignal || signal, cleanupIncomplete,
+        cleanupReason: cleanupIncomplete ? (cleanupReason || "cleanup-unverified") : null,
         processGroupInspection,
         cleanupVerified: !cleanupIncomplete && processGroupInspection === "available",
         spawnError: spawnError?.code || null,
@@ -70,7 +72,10 @@ export function superviseProcess(command, args, cwd, options = {}) {
       if (stopping) return;
       stopping = true;
       timedOut = reason === "timeout";
-      if (reason === "drain") cleanupIncomplete = true;
+      if (reason === "drain") {
+        cleanupIncomplete = true;
+        cleanupReason = closed ? "process-group-survived" : "drain-deadline";
+      }
       clearTimeout(timeout);
       const members = snapshot();
       const owned = members?.some(p => p.pid === child?.pid && p.parent === process.pid)
@@ -124,7 +129,12 @@ export function superviseProcess(command, args, cwd, options = {}) {
       signal = exitSignal;
       // Let pending stream/close events run before measuring post-exit drain time.
       if (!stopping) drainArm = setImmediate(() => {
-        if (!settled && !stopping && !closed) drain = setTimeout(() => stop("drain"), DRAIN_MS);
+        if (!settled && !stopping && !closed) drain = setTimeout(() => {
+          // A busy event loop can delay close past this timer; process queued I/O first.
+          drainArm = setImmediate(() => {
+            if (!settled && !stopping && !closed) stop("drain");
+          });
+        }, DRAIN_MS);
       });
     });
     child.once("close", (code, exitSignal) => {
