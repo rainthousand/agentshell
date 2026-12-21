@@ -3,11 +3,43 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { ChildProcess } from "node:child_process";
 import { runShell as shellRunner } from "../src/core/run.js";
 import { runBoundedProcess, boundedProcessOptions } from "../src/core/bounded-process.js";
 
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 const cwd = os.tmpdir();
+
+test("parallel fast git commands survive an event-loop stall after exit", { skip: process.platform === "win32" }, async (t) => {
+  const originalEmit = ChildProcess.prototype.emit;
+  const root = fs.realpathSync(new URL("..", import.meta.url));
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  let exits = 0;
+  const emitMock = t.mock.method(ChildProcess.prototype, "emit", function (event, ...args) {
+    const emitted = originalEmit.call(this, event, ...args);
+    if (event === "exit" && this.spawnargs?.[0] === "git"
+        && this.spawnargs[1] === "rev-parse" && this.spawnargs[2] === "--is-inside-work-tree") {
+      exits++;
+      // Stall after the real exit handlers arm their drain deadline, before close.
+      if (exits === 1) Atomics.wait(sleeper, 0, 0, 650);
+    }
+    return emitted;
+  });
+  try {
+    const results = await Promise.all(Array.from({ length: 4 }, () =>
+      runBoundedProcess(["git", "rev-parse", "--is-inside-work-tree"], root, { handleSignals: false })));
+    assert.equal(exits, 4);
+    for (const result of results) {
+      const diagnostic = JSON.stringify(result);
+      assert.equal(result.stdout, "true\n", diagnostic);
+      assert.equal(result.exitCode, 0, diagnostic);
+      assert.equal(result.cleanupIncomplete, false, diagnostic);
+      assert.equal(result.cleanupVerified, true, diagnostic);
+    }
+  } finally {
+    emitMock.mock.restore();
+  }
+});
 
 for (const mode of ["shell", "argv"]) {
 const runShell = mode === "shell" ? (command, cwd, options) => shellRunner(command, cwd, options) : runBoundedProcess;

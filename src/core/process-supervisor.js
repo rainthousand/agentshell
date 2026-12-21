@@ -19,7 +19,7 @@ export function superviseProcess(command, args, cwd, options = {}) {
     delete env.AGENTSHELL_PACKAGE_ROOT;
     const stdout = new BoundedCapture(Math.ceil(outputLimitBytes / 2));
     const stderr = new BoundedCapture(Math.floor(outputLimitBytes / 2));
-    let child, timeout, progress, drain, escalation, deadline;
+    let child, timeout, progress, drain, drainArm, escalation, deadline;
     let settled = false, closed = false, exited = false, stopping = false;
     let escalationDone = false, timedOut = false, cancelled = false, cleanupIncomplete = false;
     let exitCode = null, signal = null, spawnError = null, cancellationSignal = null;
@@ -38,6 +38,7 @@ export function superviseProcess(command, args, cwd, options = {}) {
       if (settled) return;
       settled = true;
       for (const timer of [timeout, progress, drain, escalation, deadline]) clearTimeout(timer);
+      clearImmediate(drainArm);
       process.removeListener("SIGINT", onInterrupt);
       process.removeListener("SIGTERM", onTerminate);
       options.signal?.removeEventListener("abort", onAbort);
@@ -121,7 +122,10 @@ export function superviseProcess(command, args, cwd, options = {}) {
       exited = true;
       exitCode = code;
       signal = exitSignal;
-      if (!stopping) drain = setTimeout(() => stop("drain"), DRAIN_MS);
+      // Let pending stream/close events run before measuring post-exit drain time.
+      if (!stopping) drainArm = setImmediate(() => {
+        if (!settled && !stopping && !closed) drain = setTimeout(() => stop("drain"), DRAIN_MS);
+      });
     });
     child.once("close", (code, exitSignal) => {
       closed = true;

@@ -46,6 +46,12 @@ the general importer still requires all metrics by default.
   misreported successful tests as cleanup failures and induced repeated agent
   verification. Normal completed tests now report inspection unavailability
   without failing; interrupted cleanup still fails closed.
+- Post-pilot CI follow-up reproduced a separate false-drain race: an event-loop
+  stall after child exit could expire the drain deadline before close processing.
+  Drain timing now starts after a pending I/O opportunity. A deterministic
+  regression fails on the previous runner and passes on the corrected runner;
+  inherited-pipe and descendant-leak checks remain fail-closed. This was not
+  established as the cause of the original intermittent CI audit failure.
 
 ## Limits
 

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { runBoundedProcess } from "../src/core/bounded-process.js";
 
 import { workspaceAudit } from "../src/commands/workspace-audit.js";
 import { classifyRiskFiles, parseCurrentBranch, parseNumstat, parsePorcelainStatus } from "../src/core/workspace-audit.js";
@@ -22,9 +23,17 @@ test("workspace audit summarizes staged, unstaged, untracked, diff, and risk cat
   fs.writeFileSync(path.join(changed, "service.pb.go"), "package service\n");
   const beforeAudit = git(changed, ["status", "--porcelain=v1", "-z"]).stdout;
 
-  const result = await workspaceAudit([changed, clean], { compact: true });
+  const failures = [];
+  const result = await workspaceAudit([changed, clean], {
+    compact: true,
+    async runProcess(args, cwd, options) {
+      const executed = await runBoundedProcess(args, cwd, options);
+      if (executed.exitCode !== 0) failures.push({ args, ...executed });
+      return executed;
+    }
+  });
 
-  assert.equal(result.ok, true);
+  assert.equal(result.ok, true, JSON.stringify({ result, failures }));
   assert.equal(result.protocolVersion, "agentshell.workspace-audit.v1");
   assert.equal(result.limits.maxConcurrentGitProcesses, 4);
   assert.equal(result.summary.repositoryCount, 2);
