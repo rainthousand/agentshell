@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
 import { BoundedCapture } from "./bounded-capture.js";
 
 export const VERIFY_TIMEOUT_MS = 300_000;
@@ -29,8 +29,8 @@ export function superviseProcess(command, args, cwd, options = {}) {
     const onInterrupt = () => stop("cancel", "SIGINT");
     const onTerminate = () => stop("cancel", "SIGTERM");
     const onAbort = () => stop("cancel", "SIGTERM");
-    const snapshot = () => {
-      const members = groupSnapshot(child?.pid);
+    const snapshot = async () => {
+      const members = await groupSnapshot(child?.pid);
       processGroupInspection = members === null ? "unavailable" : "available";
       return members;
     };
@@ -63,7 +63,7 @@ export function superviseProcess(command, args, cwd, options = {}) {
       });
     }
 
-    function stop(reason, requestedSignal = "SIGTERM") {
+    async function stop(reason, requestedSignal = "SIGTERM") {
       if (settled) return;
       if (reason === "cancel") {
         cancelled = true;
@@ -77,7 +77,7 @@ export function superviseProcess(command, args, cwd, options = {}) {
         cleanupReason = closed ? "process-group-survived" : "drain-deadline";
       }
       clearTimeout(timeout);
-      const members = snapshot();
+      const members = await snapshot();
       const owned = members?.some(p => p.pid === child?.pid && p.parent === process.pid)
         || members?.some(p => initialMembers.some(old => old.pid === p.pid && old.birth === p.birth));
       if (!members) cleanupIncomplete = true;
@@ -85,8 +85,8 @@ export function superviseProcess(command, args, cwd, options = {}) {
         if (!signalGroup(child.pid, requestedSignal)) cleanupIncomplete = true;
       } else if (!exited && child?.pid) child.kill(requestedSignal);
       // Leader close must not cancel escalation: descendants may ignore TERM.
-      escalation = setTimeout(() => {
-        const remaining = snapshot();
+      escalation = setTimeout(async () => {
+        const remaining = await snapshot();
         const matched = remaining?.some(p => members?.some(old => old.pid === p.pid && old.birth === p.birth));
         if (owned && matched) {
           if (!signalGroup(child.pid, "SIGKILL")) cleanupIncomplete = true;
@@ -94,8 +94,8 @@ export function superviseProcess(command, args, cwd, options = {}) {
         else if (!exited && child?.pid) child.kill("SIGKILL");
         if (!remaining || ((!owned || !matched) && remaining.length > 0)) cleanupIncomplete = true;
         // Pipe closure alone is not proof that the process group was reaped.
-        deadline = setTimeout(() => {
-          const survivors = snapshot();
+        deadline = setTimeout(async () => {
+          const survivors = await snapshot();
           if (!survivors || survivors.length > 0 || !closed) cleanupIncomplete = true;
           escalationDone = true;
           finish();
@@ -114,8 +114,9 @@ export function superviseProcess(command, args, cwd, options = {}) {
     }
     child.stdout?.on("data", chunk => stdout.append(chunk));
     child.stderr?.on("data", chunk => stderr.append(chunk));
-    child.once("spawn", () => {
-      const members = snapshot();
+    child.once("spawn", async () => {
+      const members = await snapshot();
+      if (settled) return;
       if (members?.some(p => p.pid === child.pid && p.parent === process.pid)) initialMembers = members;
     });
     child.once("error", error => {
@@ -137,12 +138,13 @@ export function superviseProcess(command, args, cwd, options = {}) {
         }, DRAIN_MS);
       });
     });
-    child.once("close", (code, exitSignal) => {
+    child.once("close", async (code, exitSignal) => {
       closed = true;
       exitCode = code;
       signal = exitSignal;
       if (!stopping) {
-        const remaining = snapshot();
+        const remaining = await snapshot();
+        if (settled || stopping) return;
         if (remaining?.length) stop("drain");
         else {
           finish();
@@ -165,13 +167,15 @@ export function superviseProcess(command, args, cwd, options = {}) {
   });
 }
 
-function groupSnapshot(pid) {
+async function groupSnapshot(pid) {
   if (process.platform === "win32" || !Number.isInteger(pid) || pid <= 1) return null;
-  const result = spawnSync("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], {
-    encoding: "utf8", timeout: 1000, maxBuffer: 1024 * 1024, windowsHide: true
+  const output = await new Promise(resolve => {
+    execFile("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], {
+      encoding: "utf8", timeout: 1000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, windowsHide: true
+    }, (error, stdout) => resolve(error ? null : stdout));
   });
-  if (result.status !== 0) return null;
-  return result.stdout.split("\n").flatMap(line => {
+  if (output === null) return null;
+  return output.split("\n").flatMap(line => {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
     return match && Number(match[3]) === pid
       ? [{ pid: Number(match[1]), parent: Number(match[2]), birth: match[4] }] : [];

@@ -52,6 +52,9 @@ the general importer still requires all metrics by default.
   regression fails on the previous runner and passes on the corrected runner;
   inherited-pipe and descendant-leak checks remain fail-closed. This was not
   established as the cause of the original intermittent CI audit failure.
+  Further CI diagnostics identified the same drain-deadline class for successful
+  Git branch reads. Process inspection now uses bounded asynchronous subprocesses
+  so parallel inspections do not block stream and close-event processing.
 
 ## Limits
 

@@ -468,6 +468,64 @@ test("owned process-group identity is revalidated before a delayed force signal"
   await new Promise((resolve) => child.once("close", resolve));
 });
 
+test("fixture cleanup waits for worker exit after terminal state and final writes", async (t) => {
+  let cleanup;
+  const fixture = workspaceFixture({ after(fn) { cleanup = fn; }, diagnostic: t.diagnostic.bind(t) });
+  let worker;
+  const managerUrl = new URL("../src/core/job-manager.js", import.meta.url).href;
+  const marker = path.join(fixture.base, "worker-finished");
+  const started = await startJob(fixture.root, [process.execPath, "-e", "0"], {
+    spawn(executable, args, options) {
+      const script = `
+        import fs from 'node:fs';
+        import { runJobWorker } from ${JSON.stringify(managerUrl)};
+        await runJobWorker({ root: ${JSON.stringify(fixture.root)}, jobId: ${JSON.stringify(args[5])}, instanceId: ${JSON.stringify(args[7])} });
+        await new Promise(resolve => setTimeout(resolve, 300));
+        fs.writeFileSync(${JSON.stringify(marker)}, 'finished');
+      `;
+      const env = { ...options.env };
+      delete env.AGENTSHELL_JOB_WORKER;
+      worker = spawn(executable, ["--input-type=module", "-e", script, ...args.slice(1)], { ...options, env });
+      return worker;
+    }
+  });
+  assert.equal(started.ok, true);
+  registerCleanup(t, fixture.root, started.job.jobId);
+  worker.ref();
+  const exited = new Promise((resolve) => worker.once("exit", resolve));
+  t.after(async () => {
+    await exited;
+    fs.rmSync(fixture.base, { recursive: true, force: true });
+  });
+  await waitForStatus(fixture.root, started.job.jobId, ["completed"]);
+  assert.equal(worker.exitCode, null);
+  await cleanup();
+  assert.throws(() => process.kill(worker.pid, 0), { code: "ESRCH" });
+  assert.equal(fs.existsSync(fixture.base), false);
+});
+
+test("worker exit wait is bounded and does not signal a live worker", async () => {
+  await assert.rejects(waitForWorkerExit(process.pid, 50), /Timed out waiting for worker/);
+  await assert.rejects(waitForWorkerExit(null), /Cleanup requires a worker PID/);
+  assert.doesNotThrow(() => process.kill(process.pid, 0));
+});
+
+test("fixture cleanup removes a failed spawn with an explicitly absent worker", async (t) => {
+  let cleanup;
+  const diagnostics = [];
+  const fixture = workspaceFixture({ after(fn) { cleanup = fn; }, diagnostic(message) { diagnostics.push(message); } });
+  t.after(() => fs.rmSync(fixture.base, { recursive: true, force: true }));
+  const started = await startJob(fixture.root, [process.execPath, "-e", "0"], {
+    spawn() { throw new Error("simulated spawn failure"); }
+  });
+  assert.equal(started.ok, false);
+  const [jobId] = fs.readdirSync(path.join(fixture.root, ".agentshell", "jobs"));
+  registerCleanup(t, fixture.root, jobId);
+  await cleanup();
+  assert.equal(fs.existsSync(fixture.base), false);
+  assert.match(diagnostics.join("\n"), /no worker was spawned/);
+});
+
 const cleanupJobs = new Map();
 
 function workspaceFixture(t) {
@@ -480,8 +538,19 @@ function workspaceFixture(t) {
     let clean = true;
     for (const jobId of cleanupJobs.get(root) || []) {
       await cancelJob(root, jobId);
-      try { await waitForStatus(root, jobId, ["completed", "failed", "cancelled", "timed_out"], 3000); }
-      catch { clean = false; }
+      try {
+        await waitForStatus(root, jobId, ["completed", "failed", "cancelled", "timed_out"], 3000);
+        // Terminal state precedes the worker's finally-block metadata writes.
+        const state = JSON.parse(fs.readFileSync(jobPaths(root, jobId).statePath, "utf8"));
+        if (state.workerPid == null && state.terminationReason === "worker-spawn-failed") {
+          t.diagnostic(`Job ${jobId}: no worker was spawned; removing failed-start fixture`);
+          continue;
+        }
+        await waitForWorkerExit(state.workerPid);
+      } catch (error) {
+        clean = false;
+        t.diagnostic(`Job ${jobId} cleanup did not settle: ${error.message}`);
+      }
     }
     cleanupJobs.delete(root);
     if (clean) fs.rmSync(base, { recursive: true, force: true });
@@ -492,6 +561,21 @@ function workspaceFixture(t) {
 
 function registerCleanup(t, root, jobId) {
   cleanupJobs.get(root).push(jobId);
+}
+
+async function waitForWorkerExit(pid, timeoutMs = 5000) {
+  assert.equal(Number.isInteger(pid) && pid > 0, true, "Cleanup requires a worker PID");
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error.code === "ESRCH") return;
+      throw error;
+    }
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for worker ${pid} to exit`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
 }
 
 async function waitForStatus(root, jobId, expected, timeoutMs = 4000) {
