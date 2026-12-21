@@ -26,7 +26,7 @@ export function adaptiveExecOutput(response, execution, output, enabled) {
       },
       ...(response.evidence.length ? { evidence: response.evidence } : {})
     };
-    if (serializedChars(tiny) < serializedChars(response)) selected = tiny;
+    if (serializedBytes(tiny) < serializedBytes(response)) selected = tiny;
   }
 
   // Match the CLI emitter before accounting, including its budget envelope.
@@ -38,6 +38,9 @@ export function measureExecOutput(response, execution) {
   const baselineComplete = !execution.truncated && !execution.spawnError && !execution.timedOut && !execution.signal;
   const rawOutputChars = baselineComplete ? capturedOutputChars : null;
   const outputChars = serializedChars(response);
+  const capturedOutputBytes = Buffer.byteLength(execution.stdout) + Buffer.byteLength(execution.stderr);
+  const rawOutputBytes = baselineComplete ? capturedOutputBytes : null;
+  const outputBytes = serializedBytes(response);
   const rawEstimatedTokens = baselineComplete ? Math.ceil(rawOutputChars / 4) : null;
   const estimatedTokens = Math.ceil(outputChars / 4);
   return {
@@ -45,6 +48,10 @@ export function measureExecOutput(response, execution) {
     tokenEstimation: "ceil(chars/4)",
     baselineComplete,
     capturedOutputChars,
+    capturedOutputBytes,
+    rawOutputBytes,
+    outputBytes,
+    savedBytes: baselineComplete ? rawOutputBytes - outputBytes : null,
     rawOutputChars,
     outputChars,
     rawEstimatedTokens,
@@ -56,4 +63,8 @@ export function measureExecOutput(response, execution) {
 
 function serializedChars(value) {
   return JSON.stringify(value, null, 2).length + 1;
+}
+
+function serializedBytes(value) {
+  return Buffer.byteLength(JSON.stringify(value, null, 2)) + 1;
 }

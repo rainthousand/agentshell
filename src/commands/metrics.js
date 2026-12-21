@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { ensureState, readActiveRun, readEvents, readOperations, readRuns, stateDir } from "../core/store.js";
 import { readCommandObservations } from "../core/command-coverage.js";
+import { isCompleteExecution } from "../core/execution-completeness.js";
 import {
   aggregateVerifiedSavings,
   collectVerifiedSavingsContributions
@@ -35,7 +36,7 @@ export async function metrics(root, options = {}) {
     .sort((a, b) => dateValue(a.createdAt) - dateValue(b.createdAt));
   const events = allEvents.slice(-limit);
   const operations = datasets.flatMap((dataset) => dataset.operations);
-  const verifyOps = operations.filter((operation) => operation.type === "verify");
+  const verifyOps = operations.filter((operation) => operation.type === "verify" && isCompleteExecution(operation));
   const verifyRawChars = sum(verifyOps.map((operation) => operation.rawOutputChars || 0));
   const outputChars = sum(allEvents.map((event) => event.outputChars || 0));
   const attribution = combineAttribution(datasets.map((dataset) => (
@@ -246,9 +247,12 @@ function tokenAccountingFor(agentShellOutputChars, attribution, datasets) {
   const verifiedAvailability = availabilityFor(verifiedWorkspaceCount, workspaceCount);
   const exactRawTokens = estimateTokens(attribution.exactRawChars);
   const exactCompactTokens = estimateTokens(attribution.exactCompactChars);
-  const exactSavedChars = Math.max(0, attribution.exactRawChars - attribution.exactCompactChars);
-  const exactSavedTokens = Math.max(0, exactRawTokens - exactCompactTokens);
+  const exactSavedChars = attribution.exactRawChars - attribution.exactCompactChars;
+  const exactSavedTokens = exactRawTokens - exactCompactTokens;
   return {
+    unsupportedBaselineOperationTypes: [...new Set(datasets.flatMap((dataset) => dataset.operations)
+      .filter((operation) => operation.type !== "verify")
+      .map((operation) => operation.type).filter(Boolean))].sort(),
     rawCommandBaseline: {
       availability: verifiedAvailability,
       scope: "attributed-verification-output",
@@ -269,7 +273,7 @@ function tokenAccountingFor(agentShellOutputChars, attribution, datasets) {
       outputChars: baselineAvailable ? exactSavedChars : null,
       estimatedTokens: baselineAvailable ? exactSavedTokens : null,
       percent: baselineAvailable
-        ? Math.max(0, Math.round((1 - attribution.exactCompactChars / attribution.exactRawChars) * 100))
+        ? Math.round((1 - attribution.exactCompactChars / attribution.exactRawChars) * 100)
         : null,
       ...accountingCoverage(workspaceCount, verifiedWorkspaceCount)
     },
@@ -368,7 +372,7 @@ function robustTimeSavingsFor(datasets) {
     workspace: dataset.root
   }))).sort((left, right) => dateValue(left.operation.createdAt) - dateValue(right.operation.createdAt));
   for (const { operation, workspace } of entries) {
-    if (operation.type !== "verify" || !operation.cacheKey) continue;
+    if (operation.type !== "verify" || !operation.cacheKey || !isCompleteExecution(operation)) continue;
     const baselineKey = `${workspace}\0${operation.cacheKey}`;
     if (!operation.cacheHit && Number.isFinite(operation.durationMs)) {
       const samples = baselines.get(baselineKey) || [];
@@ -377,7 +381,7 @@ function robustTimeSavingsFor(datasets) {
       continue;
     }
     const baseline = median(baselines.get(baselineKey) || []);
-    if (!operation.cacheHit || !operation.id || seenHits.has(operation.id) || baseline === null) continue;
+    if (!operation.cacheHit || !operation.id || !Number.isFinite(operation.durationMs) || seenHits.has(operation.id) || baseline === null) continue;
     seenHits.add(operation.id);
     contributions.push({
       at: operation.createdAt,
@@ -424,6 +428,7 @@ function localDateKey(value, timeZone) {
 }
 
 function attributedVerification(events, operations) {
+  operations = operations.filter(isCompleteExecution);
   const operationById = new Map(operations.filter((operation) => operation.id).map((operation) => [operation.id, operation]));
   const claimed = new Set();
   let rawChars = 0;
@@ -434,6 +439,7 @@ function attributedVerification(events, operations) {
   let exactCompactChars = 0;
 
   for (const event of events) {
+    if (!isCompleteExecution(event)) continue;
     const ids = Array.isArray(event.operationIds)
       ? event.operationIds.filter((id) => operationById.has(id))
       : [];
@@ -450,6 +456,7 @@ function attributedVerification(events, operations) {
       }
       continue;
     }
+    if (Array.isArray(event.operationIds) && event.operationIds.length > 0) continue;
     if (event.command !== "verify" && event.command !== "fix") continue;
     legacyEvents += 1;
     compactChars += event.outputChars || 0;
@@ -467,9 +474,9 @@ function attributedVerification(events, operations) {
     compactChars,
     rawTokens,
     compactTokens,
-    tokensSaved: rawTokens > 0 ? Math.max(0, rawTokens - compactTokens) : null,
-    charsSaved: Math.max(0, rawChars - compactChars),
-    percentSaved: rawChars > 0 ? Math.max(0, Math.round((1 - compactChars / rawChars) * 100)) : null,
+    tokensSaved: rawTokens > 0 ? rawTokens - compactTokens : null,
+    charsSaved: rawChars - compactChars,
+    percentSaved: rawChars > 0 ? Math.round((1 - compactChars / rawChars) * 100) : null,
     exactRawChars,
     exactCompactChars,
     verifiedWorkspaceCount: exactRawChars > 0 ? 1 : 0,
@@ -490,9 +497,9 @@ function combineAttribution(values) {
     compactChars,
     rawTokens,
     compactTokens,
-    tokensSaved: rawTokens > 0 ? Math.max(0, rawTokens - compactTokens) : null,
-    charsSaved: Math.max(0, rawChars - compactChars),
-    percentSaved: rawChars > 0 ? Math.max(0, Math.round((1 - compactChars / rawChars) * 100)) : null,
+    tokensSaved: rawTokens > 0 ? rawTokens - compactTokens : null,
+    charsSaved: rawChars - compactChars,
+    percentSaved: rawChars > 0 ? Math.round((1 - compactChars / rawChars) * 100) : null,
     exactRawChars,
     exactCompactChars,
     verifiedWorkspaceCount: sum(values.map((value) => value.verifiedWorkspaceCount)),
@@ -646,13 +653,31 @@ function fitCompactBudget(report) {
   stabilizeSerializedChars(compact);
   if (compact.outputBudget.serializedChars <= COMPACT_MAX_SERIALIZED_CHARS) return compact;
 
+  const { unsupportedBaselineOperationTypes, ...requiredAccounting } = compact.tokenAccounting;
   compact = {
     ...compact,
-    latestRun: null,
-    topCommands: [],
-    dashboard: { ...compact.dashboard, latestTask: null, trend: [] },
+    tokenAccounting: requiredAccounting,
     outputBudget: { ...outputBudget, degraded: true }
   };
+  stabilizeSerializedChars(compact);
+  if (compact.outputBudget.serializedChars <= COMPACT_MAX_SERIALIZED_CHARS) return compact;
+
+  compact = {
+    ...compact,
+    topCommands: [],
+    dashboard: { ...compact.dashboard, trend: [] },
+    outputBudget: { ...outputBudget, degraded: true }
+  };
+  stabilizeSerializedChars(compact);
+  if (compact.outputBudget.serializedChars <= COMPACT_MAX_SERIALIZED_CHARS) return compact;
+
+  // Budget pressure must not turn an existing run into an apparent idle state.
+  compact.latestRun = compact.latestRun ? {
+    runId: compact.latestRun.runId,
+    status: compact.latestRun.status,
+    commandCount: compact.latestRun.commandCount,
+    nodeCount: compact.latestRun.nodeCount
+  } : null;
   stabilizeSerializedChars(compact);
   return compact;
 }

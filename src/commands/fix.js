@@ -250,9 +250,9 @@ function compactFinalVerification(output) {
     cacheHit: verification.cacheHit === true,
     cacheKey: verification.cacheKey || null,
     verificationMode: verification.verificationMode || "full",
-    fullCommand: verification.fullCommand || null,
-    relatedTestFile: verification.relatedTestFile || null,
-    relatedTestFileVerification: verification.relatedTestFileVerification || null
+    ...(verification.fullCommand ? { fullCommand: verification.fullCommand } : {}),
+    ...(verification.relatedTestFile ? { relatedTestFile: verification.relatedTestFile } : {}),
+    ...(verification.relatedTestFileVerification ? { relatedTestFileVerification: verification.relatedTestFileVerification } : {})
   };
 }
 

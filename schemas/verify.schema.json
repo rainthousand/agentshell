@@ -27,6 +27,8 @@
             "cancelled": { "type": "boolean" },
             "signal": { "type": ["string", "null"] },
             "cleanupIncomplete": { "type": "boolean" },
+            "processGroupInspection": { "enum": ["available", "unavailable", null] },
+            "cleanupVerified": { "type": ["boolean", "null"] },
             "truncated": { "type": "boolean" },
             "observedBytes": { "type": ["integer", "null"], "minimum": 0 },
             "capturedBytes": { "type": ["integer", "null"], "minimum": 0 },

@@ -86,14 +86,19 @@ export async function runGoFocusedVerify(root, options = {}) {
   });
   const execution = await runBoundedProcess(plan.value.argv, projectRoot, {
     ...limits,
-    env: options.env
+    env: options.env,
+    signal: options.signal,
+    handleSignals: options.handleSignals,
+    onProgress: options.onProgress,
+    progressIntervalMs: options.progressIntervalMs
   });
   const safeOutput = sanitizeCapturedOutput(execution);
   const combined = [safeOutput.stdout, safeOutput.stderr].filter(Boolean).join("\n");
   const parsed = parseGoTestJson(combined, { root: projectRoot });
   const failureText = parsed?.outputText || combined;
   const timedOut = execution.timedOut || goTestTimedOut(failureText);
-  const ok = execution.exitCode === 0 && !timedOut;
+  const ok = execution.exitCode === 0 && !timedOut && !execution.cancelled &&
+    !execution.cleanupIncomplete && !execution.truncated && !execution.signal && !execution.spawnError;
   const logRef = newId("log");
   writeLog(projectRoot, logRef, safeOutput.stdout, safeOutput.stderr);
 
@@ -118,11 +123,18 @@ export async function runGoFocusedVerify(root, options = {}) {
     signal: execution.signal,
     durationMs: execution.durationMs,
     timedOut,
+    cancelled: execution.cancelled,
+    cleanupIncomplete: execution.cleanupIncomplete,
+    spawnError: execution.spawnError,
     truncated: execution.truncated,
     logRef,
     summary: {
       status: timedOut ? "timeout" : (ok ? "passed" : "failed"),
-      mainError: ok ? null : compactMainError(parsed?.mainError || fallbackMainError(failureText)),
+      mainError: ok ? null : compactMainError(
+        execution.cancelled ? "Verification cancelled" :
+        execution.cleanupIncomplete ? "Process cleanup incomplete" :
+        execution.truncated ? "Verification output truncated; result is incomplete" :
+        parsed?.mainError || fallbackMainError(failureText)),
       failedTests: ok ? 0 : (parsed?.failedTests || countFailedTests(failureText)),
       failedTestNames: ok ? [] : (parsed?.failedTestNames || extractFailedTestNames(failureText)).slice(0, MAX_FAILED_TESTS),
       relatedFiles: (parsed?.relatedFiles || []).slice(0, MAX_FAILED_TESTS),

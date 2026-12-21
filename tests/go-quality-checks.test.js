@@ -146,6 +146,29 @@ test("verify modules surfaces malformed module metadata and preserves files", { 
   assert.deepEqual(findTidyArtifacts(root), []);
 });
 
+test("quality batches share a deadline and report aggregate progress", async t => {
+  const root = moduleFixture("budget");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (let index = 0; index < 101; index++) fs.writeFileSync(path.join(root, `file${index}.go`), "package fixture\n");
+  let calls = 0;
+  const progress = [];
+  const output = await runGoQuality({ root, manifest: "go.mod" }, "format", {
+    timeoutMs: 100, onProgress: info => progress.push(info),
+    runShell: async (_command, _cwd, options) => {
+      calls++;
+      assert.ok(options.timeoutMs > 0 && options.timeoutMs <= 100);
+      options.onProgress({ elapsedMs: 1, observedBytes: 10 });
+      await new Promise(resolve => setTimeout(resolve, 120));
+      return { exitCode: 0, stdout: "", stderr: "", durationMs: 120, observedBytes: 10, capturedBytes: 0 };
+    }
+  });
+  assert.equal(calls, 1);
+  assert.equal(output.timedOut, true);
+  assert.equal(output.exitCode, 1);
+  assert.equal(progress.length, 1);
+  assert.equal(progress[0].observedBytes, 10);
+});
+
 function moduleFixture(name) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), `agentshell-go-quality-${name}-`));
   fs.writeFileSync(path.join(root, "go.mod"), `module example.com/${name}\n\ngo 1.22\n`);

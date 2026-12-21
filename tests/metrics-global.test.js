@@ -163,6 +163,9 @@ test("compact metrics enforce a serialized output budget for oversized run metad
   assert.ok(serialized.length <= 8192, `compact metrics emitted ${serialized.length} chars`);
   assert.ok(report.topCommands.length <= 3);
   assert.ok(report.dashboard.trend.length <= 3);
+  assert.equal(report.latestRun.runId, `${run.id.slice(0, 117)}...`);
+  assert.equal(report.latestRun.status, run.status);
+  assert.equal(report.dashboard.latestTask.status, run.status);
   assert.ok((report.latestRun?.latestChange?.changedFiles.length || 0) <= 3);
 });
 

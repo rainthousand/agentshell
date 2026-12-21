@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { ensureState } from "./store.js";
 import { measureRuntimeSpan } from "./runtime-timing.js";
+import { isCompleteExecution } from "./execution-completeness.js";
 
 const CACHE_VERSION = 2;
 const MAX_ENTRIES = 20;
@@ -89,7 +90,7 @@ export function createTestResultCacheContext(root, {
     ? readCache(root)
     : { version: CACHE_VERSION, entries: [] };
   const entries = cache.entries
-    .filter((entry) => entry.version === CACHE_VERSION && entry.identityKey === identity.identityKey)
+    .filter((entry) => entry.version === CACHE_VERSION && entry.identityKey === identity.identityKey && isCompleteExecution(entry))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   const context = {
     root,
@@ -128,6 +129,7 @@ export function findTestResultCacheFromContext(context) {
   let currentCacheKey = baseline.cacheKey || context.identity.identityKey;
   if (!baseline.ok) reason = baseline.reason;
   for (const entry of context.entries) {
+    if (!isCompleteExecution(entry)) continue;
     const root = context.root;
     if (!hasLog(root, entry.logRef)) {
       reason = "source-log-missing";
@@ -203,6 +205,7 @@ export function findRelatedTestFilesCache(root, { type, command, packagePath }) 
 
 export function findRelatedTestFilesCacheFromContext(context) {
   for (const entry of context.entries) {
+    if (!isCompleteExecution(entry)) continue;
     const root = context.root;
     if (!hasLog(root, entry.logRef)) continue;
     const relatedTestFiles = (entry.relatedFiles || [])
@@ -233,7 +236,8 @@ export function writeTestResultCache(root, { type, command, packagePath, result,
 
 export function writeTestResultCacheFromContext(context, { result, summary, relatedFiles, logRef }) {
   const { root, type, command, packagePath } = context;
-  if (result.exitCode === 0 || relatedFiles.length === 0) {
+  if (!isCompleteExecution(result) || !isCompleteExecution(summary) ||
+      !Number.isInteger(result.exitCode) || result.exitCode === 0 || relatedFiles.length === 0) {
     return null;
   }
 

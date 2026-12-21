@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { resolvePackageRoot } from "../core/package-root.js";
+import { inspectBuildProvenance } from "../core/build-provenance.js";
 import { comparePluginContent, installedPluginSmoke, pluginContentHash } from "../core/plugin-content-hash.js";
 
 export const PLUGIN_STATUS_PROTOCOL_VERSION = "agentshell.plugin-status.v1";
@@ -163,6 +164,13 @@ export function pluginStatus(root, options = {}) {
     ]
   });
 
+  const build = inspectBuildProvenance(packageRoot);
+  if (build.matches === false) addCheck(checks, {
+    name: "native build matches runtime source",
+    ok: false,
+    details: build,
+    suggestedNextActions: ["Rebuild the native CLI and record its source fingerprint before installing."]
+  });
   const summary = summarizeChecks(checks);
   const result = {
     ok: summary.failed === 0,
@@ -175,6 +183,7 @@ export function pluginStatus(root, options = {}) {
       developerName: sourcePluginMetadata.developerName
     },
     integrity,
+    build,
     activation,
     paths,
     summary,
@@ -191,6 +200,7 @@ export function pluginStatus(root, options = {}) {
       status: compactStatus(result.summary),
       plugin: result.plugin,
       integrity: result.integrity,
+      build: result.build,
       activation: result.activation,
       summary: result.summary,
       cachePath: result.paths.cachePath || null,

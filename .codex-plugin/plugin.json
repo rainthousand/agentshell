@@ -1,6 +1,6 @@
 {
   "name": "agentshell",
-  "version": "1.0.0+codex.20260827083508",
+  "version": "1.0.0+codex.20261221043410",
   "description": "A structured local CLI and Codex skill for AI coding agents.",
   "author": {
     "name": "Alvin",

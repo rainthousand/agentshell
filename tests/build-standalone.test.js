@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { runtimeSourceHash } from "../src/core/build-provenance.js";
 
 import {
   STANDALONE_BUILD_PROTOCOL_VERSION,
@@ -15,6 +16,97 @@ import {
   parseBuildStandaloneArgs,
   resolveSigningConfiguration
 } from "../scripts/build-standalone.js";
+
+function buildFixture(check) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentshell-provenance-test-"));
+  fs.mkdirSync(path.join(root, "src"));
+  fs.writeFileSync(path.join(root, "src", "cli.js"), "module.exports = {};\n");
+  const nodeExecutable = path.join(root, "node");
+  fs.writeFileSync(nodeExecutable, "mock native binary");
+  const calls = [];
+  const dependencies = {
+    root, nodeExecutable, platform: "darwin", arch: "arm64", nodeVersion: "20.20.2",
+    run(command, args, options) {
+      calls.push({ command, args, options });
+      if (command === "git") {
+        assert.equal(options.cwd, root);
+        assert.deepEqual(args, ["rev-parse", "HEAD"]);
+        return { status: 0, stdout: `${"a".repeat(40)}\n` };
+      }
+      if (command === "bun" && args[0] === "--version") return { status: 0, stdout: "1.2.20" };
+      if (command === "bun") fs.writeFileSync(args.at(-1), "module.exports = {};\n");
+      if (command === path.resolve(root, "bin/agentshell-darwin-arm64") || command === path.join(root, "custom")) {
+        const protocolVersion = args[0] === "--version" ? "agentshell.version.v1"
+          : args[0] === "schema" ? "agentshell.schema-list.v1" : "agentshell.plugin-status.v1";
+        return { status: 0, stdout: JSON.stringify({ protocolVersion }) };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    }
+  };
+  try { check({ root, dependencies, calls }); }
+  finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+test("default standalone build records source fingerprint, binary hash and actual HEAD", () => {
+  buildFixture(({ root, dependencies, calls }) => {
+    const result = buildStandalone({}, dependencies);
+    const record = JSON.parse(fs.readFileSync(path.join(root, ".codex-plugin/build.json"), "utf8"));
+    assert.equal(record.protocolVersion, "agentshell.build.v1");
+    assert.equal(record.sourceHash, runtimeSourceHash(root));
+    assert.equal(record.sourceCommit, "a".repeat(40));
+    assert.equal(record.binaryHash, `sha256:${result.sha256}`);
+    assert.ok(Number.isFinite(Date.parse(record.builtAt)));
+    assert.equal(calls.filter(({ command }) => command === "git").length, 2);
+  });
+});
+
+test("custom standalone output preserves the active build receipt", () => {
+  buildFixture(({ root, dependencies, calls }) => {
+    const receipt = path.join(root, ".codex-plugin/build.json");
+    fs.mkdirSync(path.dirname(receipt));
+    fs.writeFileSync(receipt, "existing receipt\n");
+    buildStandalone({ out: "custom" }, dependencies);
+    assert.equal(fs.readFileSync(receipt, "utf8"), "existing receipt\n");
+    assert.equal(calls.some(({ command }) => command === "git"), false);
+  });
+});
+
+test("source archive builds retain an unknown commit without inventing a revision", () => {
+  buildFixture(({ root, dependencies }) => {
+    const run = dependencies.run;
+    dependencies.run = (command, args, options) => command === "git" ? { status: 128, stderr: "not a git repository" } : run(command, args, options);
+    buildStandalone({}, dependencies);
+    const record = JSON.parse(fs.readFileSync(path.join(root, ".codex-plugin/build.json"), "utf8"));
+    assert.equal(record.sourceCommit, null);
+    assert.equal(record.sourceHash, runtimeSourceHash(root));
+  });
+});
+
+for (const failure of ["source", "head", "smoke", "bundle"]) {
+  test(`standalone ${failure} failure does not publish build provenance`, () => {
+    buildFixture(({ root, dependencies }) => {
+      const run = dependencies.run;
+      let revisions = 0;
+      dependencies.run = (command, args, options) => {
+        if (command === "git") {
+          revisions += 1;
+          if (failure === "git") return { status: 1, stderr: "missing HEAD" };
+          if (failure === "head" && revisions === 2) return { status: 0, stdout: "b".repeat(40) };
+        }
+        if (command === "bun" && args[0] === "build") {
+          if (failure === "source") fs.appendFileSync(path.join(root, "src/cli.js"), "// changed\n");
+          if (failure === "bundle") return { status: 1, stderr: "bundle failed" };
+        }
+        if (command === path.join(root, "bin/agentshell-darwin-arm64") && failure === "smoke") {
+          return { status: 1, stderr: "smoke failed" };
+        }
+        return run(command, args, options);
+      };
+      assert.throws(() => buildStandalone({}, dependencies), /changed during|failed|missing HEAD/);
+      assert.equal(fs.existsSync(path.join(root, ".codex-plugin/build.json")), false);
+    });
+  });
+}
 
 test("standalone bundle compatibility rejects Node 20 CJS hazards", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentshell-bundle-check-"));

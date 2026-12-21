@@ -70,7 +70,8 @@ function compareMetric(a, b) {
   return { comparable: true, definition: a.definition, raw: a.value, agentShell: b.value, saved, savedPercent: a.value === 0 ? null : saved / a.value * 100 };
 }
 
-export function evaluateRuns(input) {
+export function evaluateRuns(input, { requiredMetrics = METRICS } = {}) {
+  if (!Array.isArray(requiredMetrics) || !requiredMetrics.length || requiredMetrics.some(key => !METRICS.includes(key))) fail("requiredMetrics");
   keys(input, ["schemaVersion", "runs"], "input");
   if (input.schemaVersion !== PROTOCOL_VERSION || !Array.isArray(input.runs)) fail("input");
   const ids = new Set();
@@ -128,10 +129,10 @@ export function evaluateRuns(input) {
   if (pairs.some(pair => !pair.matched)) blockers.push("Repair unmatched, unknown or mismatched pairing conditions.");
   if (pairs.some(pair => !pair.completed)) blockers.push("Some pairs contain incomplete runs; these are excluded from cost comparisons, not verified outcome counts.");
   if (successPairs.length < pairs.length) blockers.push("Obtain external success-verifier evidence for each matched pair; unknown outcomes remain unknown.");
-  for (const key of METRICS) if (!metrics[key].pairedCount) blockers.push(`No comparable successful-pair evidence for ${key}; retain unknown values rather than estimates.`);
+  for (const key of requiredMetrics) if (!metrics[key].pairedCount) blockers.push(`No comparable successful-pair evidence for ${key}; retain unknown values rather than estimates.`);
   return { ok: blockers.length === 0, protocolVersion: PROTOCOL_VERSION, evidenceType: "imported-recorded-agent-summaries",
     trust: "Importer validates declarations, not source authenticity; evidence references are not fetched or replayed.",
-    readiness: { ready: blockers.length === 0, blockers, nextCommand: NEXT },
+    readiness: { ready: blockers.length === 0, requiredMetrics: [...requiredMetrics], blockers, nextCommand: NEXT },
     summary: { runs: runs.length, pairs: pairs.length, attemptedRuns: runs.length, attemptedPairs: pairs.length,
       completedRuns: runs.filter(run => run.status === "completed").length,
       failedRuns: runs.filter(run => run.status === "failed").length,

@@ -168,6 +168,9 @@ test("fix test previews and applies a supported failing test fix", () => {
   assert.equal(fixedOutput.verification.ok, true);
   assert.equal(fixedOutput.verification.cacheHit, false);
   assert.match(fixedOutput.verification.cacheKey, /^sha256:/);
+  for (const key of ["fullCommand", "relatedTestFile", "relatedTestFileVerification"]) {
+    assert.notEqual(fixedOutput.verification[key], null);
+  }
   assert.equal(fixedOutput.target.file, "src/user.js");
   assert.deepEqual(fixedOutput.changedFiles, ["src/user.js"]);
   assert.match(fixedOutput.rollbackCommand, /^agentshell undo op_/);

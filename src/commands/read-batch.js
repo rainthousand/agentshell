@@ -9,7 +9,17 @@ import { executeBatchReads, parseBatchTarget } from "../core/batch-read.js";
 export { parseBatchTarget };
 
 export async function readBatch(root, targets, options = {}) {
-  return executeBatchReads(targets, (target, readOptions) => readOne(root, target, readOptions), options);
+  const response = await executeBatchReads(targets, (target, readOptions) => readOne(root, target, readOptions), options);
+  if (!response.ok || options.compact !== true) return response;
+  return {
+    ...response,
+    compact: true,
+    results: response.results.map((item) => {
+      if (!item.ok) return item;
+      const { target, ...result } = item;
+      return result;
+    })
+  };
 }
 
 function readOne(root, target, readOptions) {

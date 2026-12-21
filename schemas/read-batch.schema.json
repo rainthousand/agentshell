@@ -9,6 +9,7 @@
       "properties": {
         "ok": { "const": true },
         "protocolVersion": { "const": "agentshell.read-batch.v1" },
+        "compact": { "const": true },
         "status": { "enum": ["complete", "partial", "failed"] },
         "summary": {
           "type": "object",
@@ -33,7 +34,14 @@
           "items": { "$ref": "#/$defs/result" }
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [{
+        "if": { "not": { "required": ["compact"] } },
+        "then": { "properties": { "results": { "items": {
+          "if": { "properties": { "ok": { "const": true } } },
+          "then": { "required": ["target"] }
+        } } } }
+      }]
     },
     { "$ref": "common.schema.json#/$defs/failure" }
   ],
@@ -52,7 +60,7 @@
       "oneOf": [
         {
           "type": "object",
-          "required": ["index", "target", "ok", "file", "hash", "hashScope", "hashBytes", "hashWindow", "range", "lineNumbering", "matchedLine", "totalLines", "content", "mode", "byteSize", "workBytes", "bounded", "truncated"],
+          "required": ["index", "ok", "file", "hash", "hashScope", "hashBytes", "hashWindow", "range", "lineNumbering", "matchedLine", "totalLines", "content", "mode", "byteSize", "workBytes", "bounded", "truncated"],
           "properties": {
             "index": { "type": "integer", "minimum": 0, "maximum": 19 },
             "target": { "$ref": "#/$defs/target" },

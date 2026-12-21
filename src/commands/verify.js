@@ -22,6 +22,7 @@ const MAX_LOG_TAIL_LINES = 200;
 const PROTOCOL_VERSION = "agentshell.verify.v1";
 
 export async function verify(root, type, options = {}) {
+  options = { ...options, taskStartedAt: options.taskStartedAt ?? Date.now() };
   if (options.timeoutMs !== undefined && (!Number.isInteger(options.timeoutMs) || options.timeoutMs < 1 || options.timeoutMs > 300000)) {
     return fail("INVALID_ARGUMENT", "timeoutMs must be an integer from 1 to 300000");
   }
@@ -33,9 +34,6 @@ export async function verify(root, type, options = {}) {
   }
 
   const goQuality = project.kind === "go" && isGoQualityType(type);
-  if (goQuality && options.timeoutMs !== undefined) {
-    return fail("INVALID_ARGUMENT", "--timeout-ms is not supported by the separate Go quality runner");
-  }
   const goPlan = planGoVerification(project, type, options);
   if (goPlan && !goPlan.ok) return fail(goPlan.code, goPlan.message, goPlan.details);
   if (isGoAdvancedType(type) && project.kind !== "go") {
@@ -155,13 +153,23 @@ async function runVerificationCommand(root, type, command, options, metadata) {
   const started = Date.now();
   const structuredGoTest = metadata.projectKind === "go" && type === "test";
   const executionCommand = structuredGoTest ? goTestJsonCommand(command) : command;
-  const result = metadata.qualityProject
-    ? await runGoQuality(metadata.qualityProject, type)
+  const remaining = (options.timeoutMs ?? 300000) - (Date.now() - options.taskStartedAt);
+  const executionOptions = { ...options, timeoutMs: remaining,
+    onProgress: typeof options.onProgress === "function" ? info => options.onProgress({
+      ...info, elapsedMs: Date.now() - options.taskStartedAt
+    }) : undefined };
+  const result = remaining <= 0
+    ? { exitCode: 124, stdout: "", stderr: "", durationMs: 0, timedOut: true,
+        cancelled: false, cleanupIncomplete: false, truncated: false, signal: null,
+        spawnError: null, observedBytes: 0, capturedBytes: 0 }
+    : metadata.qualityProject
+    ? await runGoQuality(metadata.qualityProject, type, executionOptions)
     : await runShell(executionCommand, root, {
-        timeoutMs: options.timeoutMs ?? 300000,
-        onProgress: options.onProgress,
+        timeoutMs: remaining,
+        onProgress: executionOptions.onProgress,
         progressIntervalMs: options.progressIntervalMs ?? 10000,
-        handleSignals: options.handleSignals ?? true
+        handleSignals: options.handleSignals ?? true,
+        signal: options.signal
       });
   const execution = executionMetadata(result, options, Boolean(metadata.qualityProject));
   const lifecycleError = executionFailure(execution);
@@ -284,12 +292,14 @@ async function runVerificationCommand(root, type, command, options, metadata) {
 function executionMetadata(result, options, separateRunner) {
   return {
     runner: separateRunner ? "go-quality" : "shell",
-    lifecycleControlled: !separateRunner,
-    ...(!separateRunner ? { timeoutMs: options.timeoutMs ?? 300000 } : {}),
+    lifecycleControlled: true,
+    timeoutMs: options.timeoutMs ?? 300000,
     timedOut: result.timedOut === true,
     cancelled: result.cancelled === true,
     signal: result.signal ?? null,
     cleanupIncomplete: result.cleanupIncomplete === true,
+    processGroupInspection: result.processGroupInspection ?? null,
+    cleanupVerified: result.cleanupVerified ?? null,
     truncated: result.truncated === true,
     observedBytes: result.observedBytes ?? null,
     capturedBytes: result.capturedBytes ?? null,

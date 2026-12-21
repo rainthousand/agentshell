@@ -1,0 +1,279 @@
+{
+  "protocolVersion": "agentshell.live-pilot.v1",
+  "evidenceType": "live-agent-synthetic-pilot",
+  "fixture": "status-ready-noisy-v2",
+  "requiredMetrics": [
+    "actualTokens",
+    "wallTimeMs"
+  ],
+  "source": {
+    "sha256": "ace4ad4bdbe0842b3ae7ad599f97e50eabc4fb62ddaf4929ce16d3549b5950ef",
+    "fileCount": 225,
+    "bytes": 1581988
+  },
+  "cli": {
+    "sha256": "226621cc5defa64283db7e38f9dca4ce3a83fc0502101b30a6f17a95eef19991"
+  },
+  "runtimeMode": "approved-ambient-shared",
+  "contextExcluded": false,
+  "providerActualIdentityVerified": false,
+  "summary": {
+    "runs": 4,
+    "pairs": 2,
+    "attemptedRuns": 4,
+    "attemptedPairs": 2,
+    "completedRuns": 4,
+    "failedRuns": 0,
+    "partialRuns": 0,
+    "unknownOutcomeRuns": 0,
+    "matchedPairs": 2,
+    "success": {
+      "pairedCount": 2,
+      "unknownOutcomePairs": 0,
+      "excludedUnmatchedPairs": 0,
+      "rawRate": 1,
+      "agentShellRate": 1
+    },
+    "metrics": {
+      "actualTokens": {
+        "definitions": [
+          "provider-input-plus-output-v1"
+        ],
+        "aggregationBlocker": null,
+        "pairedCount": 2,
+        "excludedPairs": 0,
+        "raw": 381651,
+        "agentShell": 207801,
+        "saved": 173850,
+        "savedPercent": 45.55208816431766,
+        "negativeBenefitPairs": 0
+      },
+      "wallTimeMs": {
+        "definitions": [
+          "process-start-to-close-v1"
+        ],
+        "aggregationBlocker": null,
+        "pairedCount": 2,
+        "excludedPairs": 0,
+        "raw": 68269,
+        "agentShell": 38435,
+        "saved": 29834,
+        "savedPercent": 43.700654762776665,
+        "negativeBenefitPairs": 0
+      },
+      "toolRounds": {
+        "definitions": [],
+        "aggregationBlocker": null,
+        "pairedCount": 0,
+        "excludedPairs": 2,
+        "raw": null,
+        "agentShell": null,
+        "saved": null,
+        "savedPercent": null,
+        "negativeBenefitPairs": 0
+      }
+    }
+  },
+  "pairs": [
+    {
+      "pairId": "synthetic:0",
+      "blockers": [],
+      "matched": true,
+      "completed": true,
+      "successComparable": true,
+      "costEligible": true,
+      "success": {
+        "raw": true,
+        "agentShell": true
+      },
+      "metrics": {
+        "actualTokens": {
+          "comparable": true,
+          "definition": "provider-input-plus-output-v1",
+          "raw": 193947,
+          "agentShell": 103904,
+          "saved": 90043,
+          "savedPercent": 46.42660108173883
+        },
+        "wallTimeMs": {
+          "comparable": true,
+          "definition": "process-start-to-close-v1",
+          "raw": 34741,
+          "agentShell": 21971,
+          "saved": 12770,
+          "savedPercent": 36.757721424253766
+        },
+        "toolRounds": {
+          "comparable": false,
+          "reason": "unknown",
+          "saved": null,
+          "savedPercent": null
+        }
+      }
+    },
+    {
+      "pairId": "synthetic:1",
+      "blockers": [],
+      "matched": true,
+      "completed": true,
+      "successComparable": true,
+      "costEligible": true,
+      "success": {
+        "raw": true,
+        "agentShell": true
+      },
+      "metrics": {
+        "actualTokens": {
+          "comparable": true,
+          "definition": "provider-input-plus-output-v1",
+          "raw": 187704,
+          "agentShell": 103897,
+          "saved": 83807,
+          "savedPercent": 44.648489110514426
+        },
+        "wallTimeMs": {
+          "comparable": true,
+          "definition": "process-start-to-close-v1",
+          "raw": 33528,
+          "agentShell": 16464,
+          "saved": 17064,
+          "savedPercent": 50.89477451682176
+        },
+        "toolRounds": {
+          "comparable": false,
+          "reason": "unknown",
+          "saved": null,
+          "savedPercent": null
+        }
+      }
+    }
+  ],
+  "observations": [
+    {
+      "ref": "synthetic:0:raw",
+      "resolvedModel": "gpt-6.3-astra",
+      "actualModel": null,
+      "modelEvidence": "server-resolved-config",
+      "effectiveSettings": {
+        "model": "gpt-6.3-astra",
+        "modelProvider": "openai",
+        "reasoningEffort": "xhigh",
+        "serviceTier": "default"
+      },
+      "reroutes": [],
+      "usage": {
+        "input_tokens": 193264,
+        "cached_input_tokens": 182398,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 683,
+        "reasoning_output_tokens": 328,
+        "total_tokens": 193947
+      },
+      "wallTimeMs": 34741,
+      "completedCommandItems": 8,
+      "agentShellCommandItems": 0,
+      "successfulTestInvocations": 1,
+      "successfulAgentShellTestInvocations": 0,
+      "artifactCorrect": true,
+      "verifierPassed": true,
+      "testObserved": true
+    },
+    {
+      "ref": "synthetic:0:agentShell",
+      "resolvedModel": "gpt-6.3-astra",
+      "actualModel": null,
+      "modelEvidence": "server-resolved-config",
+      "effectiveSettings": {
+        "model": "gpt-6.3-astra",
+        "modelProvider": "openai",
+        "reasoningEffort": "xhigh",
+        "serviceTier": "default"
+      },
+      "reroutes": [],
+      "usage": {
+        "input_tokens": 103688,
+        "cached_input_tokens": 93754,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 216,
+        "reasoning_output_tokens": 0,
+        "total_tokens": 103904
+      },
+      "wallTimeMs": 21971,
+      "completedCommandItems": 3,
+      "agentShellCommandItems": 3,
+      "successfulTestInvocations": 1,
+      "successfulAgentShellTestInvocations": 1,
+      "artifactCorrect": true,
+      "verifierPassed": true,
+      "testObserved": true
+    },
+    {
+      "ref": "synthetic:1:agentShell",
+      "resolvedModel": "gpt-6.3-astra",
+      "actualModel": null,
+      "modelEvidence": "server-resolved-config",
+      "effectiveSettings": {
+        "model": "gpt-6.3-astra",
+        "modelProvider": "openai",
+        "reasoningEffort": "xhigh",
+        "serviceTier": "default"
+      },
+      "reroutes": [],
+      "usage": {
+        "input_tokens": 103683,
+        "cached_input_tokens": 93748,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 214,
+        "reasoning_output_tokens": 0,
+        "total_tokens": 103897
+      },
+      "wallTimeMs": 16464,
+      "completedCommandItems": 3,
+      "agentShellCommandItems": 3,
+      "successfulTestInvocations": 1,
+      "successfulAgentShellTestInvocations": 1,
+      "artifactCorrect": true,
+      "verifierPassed": true,
+      "testObserved": true
+    },
+    {
+      "ref": "synthetic:1:raw",
+      "resolvedModel": "gpt-6.3-astra",
+      "actualModel": null,
+      "modelEvidence": "server-resolved-config",
+      "effectiveSettings": {
+        "model": "gpt-6.3-astra",
+        "modelProvider": "openai",
+        "reasoningEffort": "xhigh",
+        "serviceTier": "default"
+      },
+      "reroutes": [],
+      "usage": {
+        "input_tokens": 187201,
+        "cached_input_tokens": 177390,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 503,
+        "reasoning_output_tokens": 109,
+        "total_tokens": 187704
+      },
+      "wallTimeMs": 33528,
+      "completedCommandItems": 8,
+      "agentShellCommandItems": 0,
+      "successfulTestInvocations": 1,
+      "successfulAgentShellTestInvocations": 0,
+      "artifactCorrect": true,
+      "verifierPassed": true,
+      "testObserved": true
+    }
+  ],
+  "limitations": [
+    "Two repetitions of one synthetic task; not external-user or real-repository evidence.",
+    "Raw baseline uses standalone unfiltered npm test; optimized filtering baselines were not evaluated.",
+    "Shared ambient user configuration; hidden-context equivalence and OS read isolation not established.",
+    "Model identity is server-resolved configuration; upstream physical serving identity is unverified.",
+    "Input includes cached input; cache and reasoning subsets are not added again; token changes are not billing estimates.",
+    "Process wall time excludes fixture setup and independent final verification.",
+    "Tool rounds unavailable; command items are not rounds.",
+    "Workspace-write was requested; network policy was not independently attested for this historical pilot."
+  ]
+}

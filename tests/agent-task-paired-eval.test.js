@@ -17,6 +17,18 @@ function run(arm, overrides = {}) {
 }
 const evaluate = runs => evaluateRuns({ schemaVersion: PROTOCOL_VERSION, runs });
 
+test("explicit token/time studies preserve unknown tool rounds without weakening default gates", () => {
+  const runs = [run("raw"), run("agentShell")];
+  runs.forEach(value => { value.metrics.toolRounds = null; });
+  const input = { schemaVersion: PROTOCOL_VERSION, runs };
+  assert.equal(evaluateRuns(input).ok, false);
+  const report = evaluateRuns(input, { requiredMetrics: ["actualTokens", "wallTimeMs"] });
+  assert.equal(report.ok, true);
+  assert.equal(report.summary.metrics.toolRounds.raw, null);
+  assert.deepEqual(report.readiness.requiredMetrics, ["actualTokens", "wallTimeMs"]);
+  assert.throws(() => evaluateRuns(input, { requiredMetrics: ["invented"] }), /requiredMetrics/);
+});
+
 test("paired evidence retains provenance and signed negative benefits", () => {
   const a = run("raw"), b = run("agentShell");
   b.metrics.actualTokens.value = 150;

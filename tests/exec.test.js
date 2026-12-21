@@ -8,6 +8,23 @@ import { fileURLToPath } from "node:url";
 
 import { execCommand, parseExecCommandArgs } from "../src/commands/exec.js";
 import { adaptiveExecOutput, measureExecOutput } from "../src/core/adaptive-exec-output.js";
+
+test("exec accounting measures UTF-8 bytes separately from character estimates", () => {
+  const execution = { stdout: "\u4e2d\n", stderr: "\u6587", truncated: false };
+  const response = { ok: true, summary: { stdout: execution.stdout, stderr: execution.stderr } };
+  const accounting = measureExecOutput(response, execution);
+  assert.equal(accounting.capturedOutputBytes, 7);
+  assert.equal(accounting.rawOutputBytes, 7);
+  assert.equal(accounting.outputBytes, Buffer.byteLength(JSON.stringify(response, null, 2)) + 1);
+  assert.equal(accounting.savedBytes, 7 - accounting.outputBytes);
+  assert.ok(accounting.outputBytes > accounting.outputChars);
+  for (const incomplete of [{ truncated: true }, { timedOut: true }, { spawnError: "failed" }, { signal: "SIGTERM" }]) {
+    const result = measureExecOutput(response, { ...execution, ...incomplete });
+    assert.equal(result.rawOutputBytes, null);
+    assert.equal(result.savedBytes, null);
+    assert.equal(result.capturedOutputBytes, 7);
+  }
+});
 import { findCompactBudgetViolations } from "../src/core/compact-budget.js";
 import { readEvents, readLog, readOperations } from "../src/core/store.js";
 

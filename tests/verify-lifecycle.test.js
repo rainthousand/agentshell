@@ -46,7 +46,7 @@ async function fakeVerify(t, overrides = {}, quality = false) {
   return { verify: module.verify, options: () => globalThis[key] };
 }
 
-test("separate quality metadata propagates lifecycle failures without claiming timeout control", async t => {
+test("quality metadata propagates lifecycle failures and aggregate timeout control", async t => {
   const root = fixture(t);
   fs.unlinkSync(path.join(root, "package.json"));
   fs.writeFileSync(path.join(root, "go.mod"), "module example.com/fake\n\ngo 1.22\n");
@@ -57,15 +57,15 @@ test("separate quality metadata propagates lifecycle failures without claiming t
     assert.equal(output.ok, false);
     assert.equal(output.cacheStored, false);
     assert.equal(output.execution.runner, "go-quality");
-    assert.equal(output.execution.lifecycleControlled, false);
-    assert.equal(output.execution.timeoutMs, undefined);
+    assert.equal(output.execution.lifecycleControlled, true);
+    assert.equal(output.execution.timeoutMs, 300000);
     assert.equal(output.execution[flag], value);
     assert.doesNotMatch(output.summary.mainError, /undefined/);
     const operation = readOperations(root).find(item => item.id === output.operationId);
     assert.equal(operation.cacheKey, null);
     assert.equal(operation.rawOutputChars, undefined);
     const explicit = await fake.verify(root, "format", { timeoutMs: 100 });
-    assert.equal(explicit.error.code, "INVALID_ARGUMENT");
+    assert.equal(explicit.execution.timeoutMs, 100);
   }
 });
 
@@ -113,21 +113,33 @@ for (const [flag, value, message] of [
   });
 }
 
+test("exhausted task budget returns timeout without spawning", async t => {
+  const root = fixture(t);
+  const fake = await fakeVerify(t);
+  const output = await fake.verify(root, "test", { taskStartedAt: Date.now() - 1000, timeoutMs: 100 });
+  assert.equal(output.ok, false);
+  assert.equal(output.execution.timedOut, true);
+  assert.equal(fake.options(), undefined);
+  assert.equal(output.cacheStored, false);
+});
+
 test("shell options are forwarded and API progress is opt-in", async t => {
   const root = fixture(t);
   const fake = await fakeVerify(t);
   const output = await fake.verify(root, "test");
   assert.equal(output.ok, true);
-  assert.equal(fake.options().timeoutMs, 300000);
+  assert.ok(fake.options().timeoutMs > 0 && fake.options().timeoutMs <= 300000);
   assert.equal(fake.options().progressIntervalMs, 10000);
   assert.equal(fake.options().handleSignals, true);
   assert.equal(fake.options().onProgress, undefined);
   const progress = [];
   await fake.verify(root, "test", { timeoutMs: 123, progressIntervalMs: 45, handleSignals: false, onProgress: info => progress.push(info) });
-  assert.equal(fake.options().timeoutMs, 123);
+  assert.ok(fake.options().timeoutMs > 0 && fake.options().timeoutMs <= 123);
   assert.equal(fake.options().progressIntervalMs, 45);
   assert.equal(fake.options().handleSignals, false);
-  assert.deepEqual(progress, [{ elapsedMs: 10000, observedBytes: 40 }]);
+  assert.equal(progress.length, 1);
+  assert.ok(progress[0].elapsedMs >= 0);
+  assert.equal(progress[0].observedBytes, 40);
 });
 
 test("API validates timeout before project discovery", async t => {

@@ -541,7 +541,10 @@ async function main() {
         process.exitCode = 2;
         return;
       }
-      const result = await readBatch(process.cwd(), parsed.value.targets, parsed.value.options);
+      const result = await readBatch(process.cwd(), parsed.value.targets, {
+        ...parsed.value.options,
+        compact: args.includes("--compact")
+      });
       emit(result);
       process.exitCode = result.ok ? 0 : 1;
       return;
@@ -1065,7 +1068,7 @@ main().catch((error) => {
 function emit(result) {
   markRuntimePhase("command-execute");
   let emittedResult = result;
-  if (result?.compact === true) {
+  if (result?.compact === true && !(command === "read" && args[1] === "batch")) {
     if (findCompactBudgetViolations(result).length > 0) {
       emittedResult = enforceCompactBudget(result);
     } else if (!Object.hasOwn(result, "summary")) {

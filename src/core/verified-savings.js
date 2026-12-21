@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isCompleteExecution } from "./execution-completeness.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TOKEN_ESTIMATE_CHARS_PER_TOKEN = 4;
@@ -14,7 +15,7 @@ export function collectVerifiedSavingsContributions(datasets, options = {}) {
   for (const dataset of datasets) {
     const workspaceOperations = Array.isArray(dataset.operations) ? dataset.operations : [];
     for (const operation of workspaceOperations) {
-      if (operation?.type !== "verify" || !operation.id) continue;
+      if (operation?.type !== "verify" || !operation.id || !isCompleteExecution(operation)) continue;
       const key = contributionKey("operation", operation.id, hashKeys);
       const candidate = {
         key,
@@ -25,6 +26,7 @@ export function collectVerifiedSavingsContributions(datasets, options = {}) {
     }
 
     for (const event of Array.isArray(dataset.events) ? dataset.events : []) {
+      if (!isCompleteExecution(event)) continue;
       const operationKeys = [...new Set((event?.operationIds || [])
         .map((id) => contributionKey("operation", id, hashKeys))
         .filter((key) => operations.has(key)))].sort();
@@ -53,13 +55,14 @@ export function aggregateVerifiedSavings(contributions, options = {}) {
   const timeZone = resolvedTimeZone(options.timeZone);
   const today = localDateKey(now, timeZone);
   const dates = lastLocalDates(today, 7);
-  const operations = new Map((contributions?.operations || []).map((entry) => [entry.key, entry]));
+  const operations = new Map((contributions?.operations || []).filter(isCompleteExecution).map((entry) => [entry.key, entry]));
   const claimedOperations = new Set();
   const seenEvents = new Set();
   const tokenByDate = new Map();
 
   for (const event of [...(contributions?.events || [])].sort(compareContributions)) {
-    if (!event?.key || seenEvents.has(event.key)) continue;
+    if (!event?.key || !isCompleteExecution(event) || seenEvents.has(event.key)) continue;
+    if (!(event.operationKeys || []).some((key) => operations.has(key))) continue;
     seenEvents.add(event.key);
     let rawChars = 0;
     for (const key of [...new Set(event.operationKeys || [])]) {
@@ -80,7 +83,7 @@ export function aggregateVerifiedSavings(contributions, options = {}) {
   const timeByDate = new Map();
   const seenTime = new Set();
   for (const entry of [...(contributions?.time || [])].sort(compareContributions)) {
-    if (!entry?.key || seenTime.has(entry.key)) continue;
+    if (!entry?.key || !isCompleteExecution(entry) || seenTime.has(entry.key)) continue;
     seenTime.add(entry.key);
     const date = localDateKey(entry.at, timeZone);
     timeByDate.set(date, (timeByDate.get(date) || 0) + nonNegative(entry.savedMs));
@@ -131,7 +134,7 @@ function cacheTimeContributions(operations, hashKeys) {
   const baselines = new Map();
   const result = [];
   const candidates = operations
-    .filter((operation) => operation?.type === "verify" && operation.cacheKey)
+    .filter((operation) => operation?.type === "verify" && operation.cacheKey && isCompleteExecution(operation))
     .map((operation, index) => ({ operation, index }))
     .sort((left, right) => (
       Date.parse(validDate(left.operation.createdAt)) - Date.parse(validDate(right.operation.createdAt))

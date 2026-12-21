@@ -1,5 +1,12 @@
 # Recorded Agent Task Paired Evaluation
 
+The current live path is documented in [Live Agent Pilot](fifth-batch-live-evaluation.md),
+with sanitized results in [live-agent-pilot.json](evaluations/live-agent-pilot.json).
+It completed two model-driven pairs after fixing the runtime and sandbox issues.
+The older blocked probe below is historical evidence, not the current status.
+Live token/time studies explicitly require those two metrics; the generic importer
+continues to require all metrics by default, including tool rounds.
+
 Run from the repository root:
 
 ```sh
@@ -96,6 +103,21 @@ claim; small samples, run order and cache effects still limit causal conclusions
 
 ## Live Readiness And Next Execution
 
+Current diagnosis and the proposed meaningful noisy-task protocol are in
+[Agent Eval Probe Diagnosis](agent-eval-probe-diagnosis.md). Main reports a newer
+normal-config connectivity probe succeeded (5.3 seconds, no tools); this is not
+paired task evidence. The historical observations below are not a current
+connectivity verdict. Main now reports config-only isolation timed out at 31022 ms
+with no usage, while environment-only isolation succeeded in 6324 ms. A minimal
+stdio app-server turn succeeded in 4157 ms (19706 input + 5 output = 19711 total;
+11520 cached input is a subset). Server-resolved configuration is
+`gpt-6.3-astra` / `xhigh` / `openai` / tier `default`, with
+`modelBasis=serverresolvedconfig`; `actualModel` remains null and no routes were
+observed. These are main-reported connectivity/diagnostic facts, not A/B acceptance
+or actual serving-model proof. Configuration removal as a cause of the older
+deadline remains suspected, not confirmed. Main's paired-live execution is next;
+results remain pending.
+
 Local inspection on 2026-10-04 found the CLI at
 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`
 and `login status` reported ChatGPT authentication without inspecting credentials.
@@ -161,4 +183,52 @@ or archive raw sessions. Independently verify the final artifact, record total
 runtime and tool batches, and extract provider usage only if exposed. Repeat in
 the second reset fixture with the same settings. Normalize the resulting summary
 records to the contract above, then run the exact importer command at the top.
-Live orchestration and full-suite integration remain with the main coordinator.
+Full-suite integration remains with the main coordinator.
+
+## Batch5 bounded live probe (not completed paired evidence)
+
+`scripts/agent-task-paired-live.js` is an opt-in serial synthetic runner. Current
+readiness is **probe-only, not paired-execution-ready**: the installed CLI help
+exposes JSONL but no authoritative actual-model event contract has been verified.
+The collector deliberately leaves actual model and tool rounds null. It stops
+before a second arm when model metadata is unknown; asking for three pairs does
+not turn one probe into three completed comparisons. Historical real A/B remains
+blocked. No live result or coverage ranking is supplied by implementation/tests.
+
+Main must first approve a frozen external minimal bundle containing `src`,
+`schemas`, `skills`, `package.json` and `bin/agentshell`. The launcher may use the
+absolute current Node executable; do not include the large native binary.
+The bundle is limited to 5000 files / 32 MiB, rejects symlinks and runtime/private
+state directories, and is copied equally into independent synthetic package
+fixtures. Bundle safety/approval is a coordinator responsibility, not something
+the hash proves. No installation is required. Child PATH begins with the current
+Node executable directory and system directories, with no HOME-local fallback.
+
+Reference commands for main only (not authorization to execute). Before any live
+execution, resolve the verifier, command-evidence and model/config blockers in the
+diagnosis. Freezing the current source alone does not make this a valid A/B:
+
+```sh
+node scripts/agent-task-paired-live.js --inspect-source --source "$FROZEN_BUNDLE"
+node scripts/agent-task-paired-live.js --source "$FROZEN_BUNDLE" --sha256 "$APPROVED_SHA256" --main-approved-frozen-source --pairs 1 --report "$NEW_REPORT_PATH"
+node --test tests/agent-task-paired-eval.test.js tests/agent-task-paired-live.test.js
+```
+
+The second command uses the existing Codex executable at
+`/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`.
+No model override is passed. Each process has a 120-second deadline and one-second
+termination grace, 2 MiB combined output / 256 KiB pending-line caps, and immediate
+escalation scheduling on limit/cancellation. Return does not depend on pipe close.
+Only bounded sanitized counters survive; raw JSONL/stderr are never archived.
+The current collector counts command items but does not retain command evidence,
+so it cannot prove raw/AgentShell adherence or that the required package test ran.
+Provider cache/reasoning counters remain separate, total tokens use only input
+plus output, wall time covers process start to close/forced return, and correctness
+is externally checked against exact `ready\n` bytes. Failed, unmatched and unknown
+conditions remain excluded from cost comparison by the importer; matched verified
+failures can still contribute to outcome rates. The generated package verifier at
+`scripts/agent-task-paired-live.js:126` is incorrectly escaped; the external check
+only checks the artifact, not package-test execution. These are execution blockers,
+not fixes implemented by this documentation change. Workspace-write is not read isolation;
+external-read prohibitions are prompt restrictions, not an enforced security boundary.
+Exit 1 means incomplete/blocked evidence, not successful paired completion.

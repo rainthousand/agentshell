@@ -193,8 +193,8 @@
         "agentShellEstimatedContextTokens": { "type": ["integer", "null"], "minimum": 0 },
         "rawVerifyTokens": { "type": "integer", "minimum": 0 },
         "rawVerifyEstimatedContextTokens": { "type": ["integer", "null"], "minimum": 0 },
-        "estimatedContextAvoidedTokens": { "type": ["integer", "null"], "minimum": 0 },
-        "contextAvoidedPercent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+        "estimatedContextAvoidedTokens": { "type": ["integer", "null"] },
+        "contextAvoidedPercent": { "type": ["integer", "null"], "maximum": 100 },
         "executionMs": { "type": "number", "minimum": 0 },
         "workflowElapsedMs": { "type": "number", "minimum": 0 },
         "estimatedTimeSavedMs": { "type": ["number", "null"], "minimum": 0 }

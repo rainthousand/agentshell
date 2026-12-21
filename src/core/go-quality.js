@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { runShell } from "./run.js";
+import { runShell, VERIFY_TIMEOUT_MS } from "./run.js";
 
 const GO_FORMAT_BATCH_SIZE = 100;
 const IGNORED_DIRECTORIES = new Set([
@@ -23,7 +23,32 @@ export function goQualityCommand(type) {
 }
 
 export async function runGoQuality(project, type, options = {}) {
-  const execute = options.runShell || runShell;
+  const runner = options.runShell || runShell;
+  const timeoutMs = options.timeoutMs ?? VERIFY_TIMEOUT_MS;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > VERIFY_TIMEOUT_MS) {
+    throw new RangeError(`timeoutMs must be between 1 and ${VERIFY_TIMEOUT_MS}`);
+  }
+  const started = Date.now();
+  let observedBytes = 0;
+  const execute = async (command, cwd) => {
+    const remaining = timeoutMs - (Date.now() - started);
+    if (remaining <= 0 || options.signal?.aborted) {
+      const cancelled = options.signal?.aborted === true;
+      return { ...newLifecycle(), exitCode: cancelled ? 143 : 124,
+        timedOut: !cancelled, cancelled, signal: cancelled ? "SIGTERM" : null,
+        stdout: "", stderr: "", durationMs: 0 };
+    }
+    const priorBytes = observedBytes;
+    const result = await runner(command, cwd, {
+      timeoutMs: remaining, signal: options.signal,
+      handleSignals: options.handleSignals, progressIntervalMs: options.progressIntervalMs,
+      onProgress: typeof options.onProgress === "function" ? info => options.onProgress({
+        ...info, elapsedMs: Date.now() - started, observedBytes: priorBytes + info.observedBytes
+      }) : undefined
+    });
+    observedBytes += result.observedBytes || 0;
+    return result;
+  };
   if (type === "format") return checkGoFormat(project, execute);
   if (type === "modules") return checkGoModules(project, execute);
   throw new Error(`Unsupported Go quality verification: ${type}`);

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runtimeSourceHash } from "../src/core/build-provenance.js";
 
 export const STANDALONE_BUILD_PROTOCOL_VERSION = "agentshell.standalone-build.v1";
 export const RELEASE_TOOLCHAIN = Object.freeze({
@@ -115,6 +116,9 @@ export function buildStandalone(options = {}, dependencies = {}) {
   });
   assertReleaseToolchain(toolchain);
 
+  const recordBuild = output === path.join(packageRoot, "bin", "agentshell-darwin-arm64");
+  const sourceHash = recordBuild ? runtimeSourceHash(packageRoot) : null;
+  const sourceCommit = recordBuild ? readBuildHead(packageRoot, run) : null;
   fs.mkdirSync(path.dirname(output), { recursive: true });
   const buildDir = fs.mkdtempSync(path.join(os.tmpdir(), "agentshell-sea-build-"));
   try {
@@ -170,6 +174,22 @@ export function buildStandalone(options = {}, dependencies = {}) {
   }
 
   const artifact = fs.readFileSync(output);
+  const sha256 = crypto.createHash("sha256").update(artifact).digest("hex");
+  if (recordBuild) {
+    if (runtimeSourceHash(packageRoot) !== sourceHash || readBuildHead(packageRoot, run) !== sourceCommit) {
+      throw new Error("Source or HEAD changed during standalone build; rebuild before recording provenance.");
+    }
+    const record = {
+      protocolVersion: "agentshell.build.v1",
+      builtAt: new Date().toISOString(),
+      sourceCommit,
+      sourceHash,
+      binaryHash: `sha256:${sha256}`
+    };
+    const recordPath = path.join(packageRoot, ".codex-plugin", "build.json");
+    fs.mkdirSync(path.dirname(recordPath), { recursive: true });
+    fs.writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+  }
   return {
     ok: true,
     protocolVersion: STANDALONE_BUILD_PROTOCOL_VERSION,
@@ -177,7 +197,7 @@ export function buildStandalone(options = {}, dependencies = {}) {
     target,
     output,
     bytes: artifact.byteLength,
-    sha256: crypto.createHash("sha256").update(artifact).digest("hex"),
+    sha256,
     runtimeDependency: false,
     signing: {
       identity: signing.identity,
@@ -196,6 +216,16 @@ export function buildStandalone(options = {}, dependencies = {}) {
     toolchain,
     smokeChecks
   };
+}
+
+function readBuildHead(packageRoot, run) {
+  const revision = run("git", ["rev-parse", "HEAD"], { cwd: packageRoot });
+  if (revision.status !== 0) return null;
+  const head = String(revision.stdout || "").trim();
+  if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(head)) {
+    throw new Error("Could not resolve standalone build HEAD: invalid commit hash.");
+  }
+  return head;
 }
 
 export function evaluateReleaseToolchain(actual = {}, options = {}) {

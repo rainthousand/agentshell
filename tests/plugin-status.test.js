@@ -141,7 +141,7 @@ function writeCompletePluginFixture(root, manifest) {
 }
 
 function copyPluginContent(source, target) {
-  for (const relativePath of DEFAULT_PLUGIN_CONTENT_PATHS) {
+  for (const relativePath of [...DEFAULT_PLUGIN_CONTENT_PATHS, "bin/agentshell-darwin-arm64"]) {
     const from = path.join(source, relativePath);
     if (!fs.existsSync(from)) continue;
     fs.mkdirSync(path.dirname(path.join(target, relativePath)), { recursive: true });

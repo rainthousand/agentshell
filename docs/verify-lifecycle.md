@@ -1,10 +1,10 @@
 # Verify lifecycle
 
-Shell-backed verification uses `runShell(command, root, options)`. Each shell
-execution defaults to a 300000 ms deadline, with a maximum of 300000 ms.
+Shell-backed verification uses `runShell(command, root, options)`. Verification
+defaults to a shared 300000 ms deadline, with a maximum of 300000 ms.
 `verify test --timeout-ms 5000 --compact` sets a shorter deadline; CLI and API
 reject non-integers and values outside 1..300000 before project work. A related
-test and subsequent full verification each receive their own deadline.
+test and subsequent full verification consume the same remaining budget.
 
 The CLI writes `AGENTSHELL_PROGRESS {"elapsedMs":10000,"observedBytes":0}`
 to stderr at a default interval of 10000 ms while the shell is running. Progress
@@ -20,9 +20,15 @@ cancellation send TERM (or the requested signal), then escalate after 250 ms
 when process identities still establish group ownership. A subsequent bounded
 check verifies the original group is gone; pipe closure alone is insufficient.
 Leader exit with inherited pipes has a 500 ms drain grace. Unverifiable cleanup
-fails closed instead of killing unrelated processes or waiting indefinitely.
-The deadline covers child execution, not project discovery/cache hashing, and
-cleanup adds bounded grace plus process-inspection time.
+after interruption or retained pipes fails closed. A normal completed child with
+closed pipes does not fail solely because sandbox policy denies `ps`.
+`processGroupInspection: unavailable` and `cleanupVerified: false` disclose that
+the original process group could not be independently inspected; this is not a
+claim of process-tree cleanup. This keeps successful tests usable in Codex's
+workspace-write sandbox without hiding interrupted-cleanup uncertainty.
+Project discovery/cache hashing consume the remaining verification budget, but
+synchronous filesystem inspection cannot be interrupted by this child supervisor.
+Cleanup adds bounded grace plus process-inspection time.
 
 This is original-process-group supervision, not OS-wide containment: children
 deliberately escaping through `setsid`/daemonization and SIGKILL of AgentShell
@@ -43,27 +49,25 @@ do not claim fresh execution metadata.
 
 ## Separate runners
 
-Go quality verification still calls `runGoQuality`, not `runShell`. It reports
-`runner: "go-quality"` and `lifecycleControlled: false` in execution metadata. Explicit
-`--timeout-ms` is rejected for this path rather than silently ignored. This
-Each quality subprocess inherits the runner's default deadline, but there is no
-single aggregate deadline or CLI progress callback. Quality stops further batches
+Go quality verification calls `runGoQuality` with a shared remaining deadline
+and cumulative progress counters. It reports `runner: "go-quality"` and
+`lifecycleControlled: true`. Explicit `--timeout-ms` is supported. Quality stops further batches
 or modules on timeout, cancellation, signal, spawn error, truncation, or incomplete
 cleanup. It propagates these flags and cumulative observed/captured byte counts to
 verify, so incomplete quality execution cannot succeed or earn savings credit.
 Its aggregate output cap is unknown (`outputLimitBytes: null`), not a global cap.
-This change does not promise a shared lifecycle controller for Go quality or the separate
-`verify go` / `verify changed` commands. Cache management has no process to time.
+Focused Go verification uses the same argv supervisor with cancellation and
+progress callbacks. Background jobs retain their separate managed-worker
+lifecycle; they have not been migrated to this foreground supervisor.
+Cache management has no process to time.
 
 ## Integration boundary
 
-`src/core/run.js` owns supervision, process cleanup and progress scheduling.
+`src/core/process-supervisor.js` owns shared supervision, cleanup and progress.
+`run.js` and `bounded-process.js` are shell and argv adapters respectively.
 `verify` consumes its result without a second timer or competing signal handler.
-The savings collector currently accepts all verify operations; the omitted
-counters/null baseline key prevent positive credit here. A defense-in-depth
-collector guard rejecting incomplete `operation.execution` remains advisable
-for other producers. The generic cache writer should likewise reject incomplete
-execution independently of verify's call-site guard.
+The savings collector, ledger and generic cache writer independently reject
+incomplete lifecycle evidence, in addition to verify's call-site guard.
 
 Focused tests use fake shell results and disposable Node fixtures, not a real Go
 repository. Run `node --test tests/verify-lifecycle.test.js`.

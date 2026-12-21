@@ -49,3 +49,21 @@ await readBatch(root, [
   not supported.
 
 The response protocol is `agentshell.read-batch.v1`.
+
+## Opt-in compact results
+
+`readBatch(root, targets, { compact: true })` adds `compact: true` to the
+envelope and omits the redundant `target` echo from successful items. `index`
+still maps each result to the original input; `file` and `mode` remain inline.
+Content, hash and hash scope, byte window, line numbering, truncation and all
+other read metadata are unchanged. Failure items (including their target and
+error) are unchanged. Omitted or false `compact` retains the original response;
+request-level failures also retain their original shape.
+
+CLI owner wiring: pass the parsed `--compact` boolean as `options.compact` to
+`readBatch`; do not enable it unconditionally or change the read executor.
+No shell bypass or alternate file access is involved.
+
+Measure wire size as `Buffer.byteLength(JSON.stringify(response, null, 2)) + 1`
+(UTF-8, pretty JSON plus newline), comparing the same targets and bounds.
+The focused batch test reports the before/after bytes for its mixed fixture.

@@ -3,3 +3,4 @@ artifacts/
 node_modules/
 .DS_Store
 bin/agentshell-darwin-arm64
+.codex-plugin/build.json

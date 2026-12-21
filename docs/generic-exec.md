@@ -27,3 +27,12 @@ Redaction is defense in depth, not a complete secret classifier. Avoid commands 
 ## Compact Contract
 
 The summary preview is limited to 900 characters and eight selected lines. At most five error evidence records and three next actions are returned. The full success contract is defined in `schemas/exec.schema.json`.
+
+## Byte Accounting
+
+Exec operation telemetry includes `capturedOutputBytes`, `rawOutputBytes`,
+`outputBytes`, and `savedBytes` alongside the existing character/token estimates.
+Wire bytes include pretty JSON and its final newline. Raw bytes and savings are
+null for incomplete execution baselines (truncation, timeout, signal or spawn
+failure); negative savings are retained. Tiny selection compares UTF-8 wire
+bytes without changing execution, redaction, risk gates or shell handling.

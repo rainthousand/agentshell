@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isCompleteExecution } from "./execution-completeness.js";
 
 const LEDGER_VERSION = 1;
 const FILTER_BITS = 1 << 23;
@@ -122,13 +123,14 @@ function emptyLedger() {
 function applyContributions(ledger, contributions) {
   ledger.filterBytes = Buffer.from(ledger.filter.data, "base64");
   const operations = new Map((contributions?.operations || [])
-    .filter((entry) => validKey(entry?.key))
+    .filter((entry) => validKey(entry?.key) && isCompleteExecution(entry))
     .map((entry) => [entry.key, entry]));
   const events = [...(contributions?.events || [])]
-    .filter((entry) => validKey(entry?.key))
+    .filter((entry) => validKey(entry?.key) && isCompleteExecution(entry))
     .sort(compareContributions);
 
   for (const event of events) {
+    if (!(event.operationKeys || []).some((key) => operations.has(key))) continue;
     if (hasFilterKey(ledger, event.key)) continue;
     addFilterKey(ledger, event.key);
     let rawChars = 0;
@@ -146,7 +148,7 @@ function applyContributions(ledger, contributions) {
   }
 
   for (const entry of [...(contributions?.time || [])]
-    .filter((item) => validKey(item?.key)).sort(compareContributions)) {
+    .filter((item) => validKey(item?.key) && isCompleteExecution(item)).sort(compareContributions)) {
     if (hasFilterKey(ledger, entry.key)) continue;
     addFilterKey(ledger, entry.key);
     addSavings(ledger, entry.at, { rawChars: 0, compactChars: 0, timeMs: nonNegative(entry.savedMs) });

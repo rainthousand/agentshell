@@ -3,11 +3,38 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { runShell } from "../src/core/run.js";
+import { runShell as shellRunner } from "../src/core/run.js";
+import { runBoundedProcess, boundedProcessOptions } from "../src/core/bounded-process.js";
 
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
-const command = code => `${quote(process.execPath)} -e ${quote(code)}`;
 const cwd = os.tmpdir();
+
+for (const mode of ["shell", "argv"]) {
+const runShell = mode === "shell" ? (command, cwd, options) => shellRunner(command, cwd, options) : runBoundedProcess;
+const command = code => mode === "shell" ? `${quote(process.execPath)} -e ${quote(code)}` : [process.execPath, "-e", code];
+
+test(`${mode}: restricted process inspection does not invalidate a completed test`, async () => {
+  const oldPath = process.env.PATH;
+  process.env.PATH = "/nonexistent";
+  try {
+  const result = await runShell(command("console.log('passed')"), cwd, { env: { ...process.env, PATH: "/nonexistent" } });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.cleanupIncomplete, false);
+  assert.equal(result.processGroupInspection, "unavailable");
+  assert.equal(result.cleanupVerified, false);
+  } finally { process.env.PATH = oldPath; }
+});
+
+test(`${mode}: interruption still fails closed without process inspection`, async () => {
+  const oldPath = process.env.PATH;
+  process.env.PATH = "/nonexistent";
+  try {
+  const result = await runShell(command("setTimeout(()=>{},1500)"), cwd, { env: { ...process.env, PATH: "/nonexistent" }, timeoutMs: 100 });
+  assert.equal(result.timedOut, true);
+  assert.equal(result.cleanupIncomplete, true);
+  assert.equal(result.cleanupVerified, false);
+  } finally { process.env.PATH = oldPath; }
+});
 
 test("runner closes stdin and preserves normal exit/output", async () => {
   const result = await runShell(command("process.stdin.resume();process.stdin.on('end',()=>console.log('eof'))"), cwd, { timeoutMs: 3000 });
@@ -31,13 +58,12 @@ test("runner bounds silent commands and emits isolated progress", async () => {
 });
 
 test("runner handles spawn errors and validates options before spawning", async () => {
-  const result = await runShell("echo no", path.join(cwd, `absent-${process.pid}-${Date.now()}`));
+  const result = await runShell(command("console.log('no')"), path.join(cwd, `absent-${process.pid}-${Date.now()}`));
   assert.equal(result.exitCode, 127);
   assert.equal(result.spawnError, "ENOENT");
-  assert.throws(() => runShell("echo no", cwd, { timeoutMs: 0 }), RangeError);
-  assert.throws(() => runShell("echo no", cwd, { signal: {} }), TypeError);
+  if (mode === "shell") assert.throws(() => runShell(command(""), cwd, { timeoutMs: 0 }), RangeError);
+  assert.throws(() => runShell(command(""), cwd, { signal: {} }), TypeError);
 });
-
 test("runner bounds output and marks truncation", async () => {
   const result = await runShell(command("process.stdout.write('x'.repeat(100000))"), cwd, { maxOutputBytes: 1024 });
   assert.equal(result.exitCode, 0);
@@ -83,7 +109,6 @@ test("runner bounds inherited pipes after leader exit", { skip: process.platform
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-
 test("runner escalates descendants even when TERM closes leader pipes", { skip: process.platform === "win32" }, async () => {
   const dir = fs.mkdtempSync(path.join(cwd, "as-term-lifecycle-"));
   const pidFile = path.join(dir, "pid");
@@ -116,4 +141,10 @@ test("runner does not report successful cleanup for background workers with clos
     if (fs.existsSync(pidFile)) { try { process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL"); } catch {} }
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+}
+
+test("argv runner retains clamped option defaults", () => {
+  assert.deepEqual(boundedProcessOptions(), { timeoutMs: 30000, maxOutputBytes: 524288 });
+  assert.deepEqual(boundedProcessOptions({ timeoutMs: 0, maxOutputBytes: 0 }), { timeoutMs: 1, maxOutputBytes: 256 });
 });

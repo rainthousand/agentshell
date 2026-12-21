@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
 
 import { readBatch, parseBatchTarget } from "../src/commands/read-batch.js";
 import {
@@ -206,3 +207,65 @@ function fixture() {
   fs.writeFileSync(path.join(root, "b.txt"), "red\ngreen\nblue\n");
   return root;
 }
+
+test("compact batch only drops successful target echoes and measures fewer wire bytes", async (t) => {
+  const root = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const targets = ["a.txt:1:2", "b.txt@around=green", "missing.txt@head=1", "bad"];
+  const full = await readBatch(root, targets);
+  const compact = await readBatch(root, targets, { compact: true });
+  assert.deepEqual(await readBatch(root, targets, { compact: false }), full);
+  assert.equal(compact.compact, true);
+  assert.deepEqual(compact.summary, full.summary);
+  for (let index = 0; index < full.results.length; index += 1) {
+    const { target, ...rest } = full.results[index];
+    assert.deepEqual(compact.results[index], rest.ok ? rest : full.results[index]);
+  }
+  const bytes = (value) => Buffer.byteLength(JSON.stringify(value, null, 2)) + 1;
+  assert.ok(bytes(compact) < bytes(full));
+  t.diagnostic(`mixed batch wire bytes: ${bytes(full)} -> ${bytes(compact)} (saved ${bytes(full) - bytes(compact)})`);
+  assert.deepEqual(await readBatch(root, [], { compact: true }), await readBatch(root, []));
+});
+
+test("compact batch preserves window hashes, truncation, UTF-8 and safety failures", async (t) => {
+  const root = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "source.txt"), "\u4e2d\n".repeat(100));
+  const targets = ["source.txt:1:2", "../outside.txt@head=1"];
+  const options = { maxWorkBytes: 24, maxTargetContentChars: 5 };
+  const full = await readBatch(root, targets, options);
+  const compact = await readBatch(root, targets, { ...options, compact: true });
+  assert.equal(compact.results[0].hashScope, "window");
+  assert.equal(compact.results[0].truncated.value, true);
+  assert.deepEqual(compact.results[0].hashWindow, full.results[0].hashWindow);
+  assert.equal(compact.results[0].content, full.results[0].content);
+  assert.equal(compact.results[0].hash, full.results[0].hash);
+  assert.deepEqual(compact.results[1], full.results[1]);
+  assert.equal(compact.results[1].error.code, "FILE_OUTSIDE_WORKSPACE");
+});
+
+test("CLI compact batch preserves long bounded content, full/window hashes and errors", async (t) => {
+  const root = fixture();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "batch-cli-fixture" }));
+  const source = Array.from({ length: 80 }, (_, index) => `row-${index}: ${"x".repeat(70)}`).join("\n") + "\n";
+  fs.writeFileSync(path.join(root, "long.txt"), source);
+  fs.writeFileSync(path.join(root, "window.txt"), source + "x".repeat(600000));
+  const targets = ["long.txt:1:80", "window.txt:1:80", "missing.txt@head=1"];
+  const expected = await readBatch(root, targets, { compact: true });
+  assert.ok(expected.results[0].content.length > 2000);
+  assert.ok(expected.results[1].content.length > 2000);
+  assert.equal(expected.results[0].hashScope, "full");
+  assert.equal(expected.results[1].hashScope, "window");
+  const execution = spawnSync(process.execPath, [
+    path.resolve("src/cli.js"), "read", "batch", "--compact",
+    ...targets.flatMap((target) => ["--target", target])
+  ], { cwd: root, encoding: "utf8", timeout: 30000 });
+  assert.equal(execution.status, 0, execution.stderr);
+  assert.equal(execution.error, undefined);
+  const actual = JSON.parse(execution.stdout);
+  assert.deepEqual(actual, expected);
+  assert.equal(actual.results[0].hash, `sha256:${crypto.createHash("sha256").update(source).digest("hex")}`);
+  assert.equal(actual.results[2].error.code, "FILE_NOT_FOUND");
+  assert.equal(actual.summary.contentChars, expected.results[0].content.length + expected.results[1].content.length);
+});
