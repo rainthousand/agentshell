@@ -1,6 +1,6 @@
 {
   "name": "agentshell",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "A structured local CLI for AI coding agents.",
   "homepage": "https://github.com/rainthousand/agentshell",
   "repository": {

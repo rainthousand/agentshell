@@ -5,6 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+const packageVersion = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+
 test("help returns command list as JSON", () => {
   const result = spawnSync("node", ["src/cli.js", "--help"], {
     cwd: process.cwd(),
@@ -120,7 +122,7 @@ test("version returns a machine-readable product version", () => {
   assert.equal(result.status, 0);
   const output = JSON.parse(result.stdout);
   assert.equal(output.protocolVersion, "agentshell.version.v1");
-  assert.equal(output.version, "1.0.0");
+  assert.equal(output.version, packageVersion);
 });
 
 test("dashboard accepts only one explicit surface", () => {
@@ -259,7 +261,7 @@ test("node src/cli.js manual returns compact routing by default", () => {
   assert.equal(output.protocolVersion, "agentshell.manual.v1");
   assert.equal(output.compact, true);
   assert.equal(output.name, "AgentShell");
-  assert.equal(output.version, "1.0.0");
+  assert.equal(output.version, packageVersion);
   assert.equal(output.firstPass.command, "agentshell start --compact");
   assert.ok(output.primaryCommands.some((entry) => entry.command === "agentshell fix test --fast --compact"));
   assert.ok(output.topics.some((entry) => entry.command === "agentshell manual --topic repair"));

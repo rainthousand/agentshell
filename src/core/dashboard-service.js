@@ -17,10 +17,13 @@ export async function installDashboardService(paths, options = {}) {
   if (options.dryRun) return { ok: true, status: "would-install", record, ...publicPaths(service) };
 
   const previous = readBuffer(service.plist);
+  if (existing.managed) {
+    const stopped = await stopLoadedService(service, options);
+    if (!stopped.ok) return { ok: false, status: "bootout-failed", ...publicPaths(service) };
+    await delay(options.bootoutSettleMs ?? 250);
+  }
   fs.mkdirSync(path.dirname(service.stdout), { recursive: true, mode: 0o700 });
   writeAtomic(service.plist, content);
-  const bootout = await run(options, "launchctl", ["bootout", service.target]);
-  if (bootout.ok) await delay(options.bootoutSettleMs ?? 250);
   const bootstrap = await run(options, "launchctl", ["bootstrap", service.domain, service.plist]);
   if (!bootstrap.ok) {
     restoreFile(service.plist, previous);
@@ -54,10 +57,6 @@ export async function removeDashboardService(paths, record, options = {}) {
   const service = servicePaths(paths, options);
   if (!service.enabled) return skipped(service);
   const state = managedState(service, record);
-  const stopped = options.dryRun ? { ok: true } : await stopLoadedService(service, options);
-  if (!stopped.ok) {
-    return { ok: false, status: "bootout-failed", ...publicPaths(service) };
-  }
   if (!state.managed) {
     return {
       ok: true,
@@ -66,6 +65,10 @@ export async function removeDashboardService(paths, record, options = {}) {
     };
   }
   if (options.dryRun) return { ok: true, status: "would-remove", ...publicPaths(service) };
+  const stopped = await stopLoadedService(service, options);
+  if (!stopped.ok) {
+    return { ok: false, status: "bootout-failed", ...publicPaths(service) };
+  }
   fs.rmSync(service.plist, { force: true });
   return { ok: true, status: "removed", ...publicPaths(service) };
 }
@@ -142,13 +145,17 @@ function serviceRecord(service, content) {
 }
 
 function managedState(service, record) {
-  const exists = isFile(service.plist);
+  let entry;
+  try { entry = fs.lstatSync(service.plist); } catch { return { exists: false, managed: false }; }
+  const exists = true;
   const trusted = record?.label === service.label
     && typeof record?.path === "string"
+    && path.isAbsolute(record.path)
     && path.resolve(record.path) === service.plist
-    && typeof record?.sha256 === "string";
-  const matches = Boolean(exists && trusted && hash(fs.readFileSync(service.plist)) === record.sha256);
-  return { exists, managed: matches };
+    && typeof record?.sha256 === "string"
+    && /^[a-f0-9]{64}$/.test(record.sha256);
+  const content = entry.isFile() && trusted ? readBuffer(service.plist) : null;
+  return { exists, managed: content !== null && hash(content) === record.sha256 };
 }
 
 async function run(options, command, args) {
@@ -171,7 +178,8 @@ async function stopLoadedService(service, options) {
   const bootout = await run(options, "launchctl", ["bootout", service.target]);
   if (bootout.ok) return { ok: true };
   const inspected = await run(options, "launchctl", ["print", service.target]);
-  return { ok: !inspected.ok };
+  // Only launchd's explicit missing-service status proves a failed stop is safe.
+  return { ok: !inspected.ok && inspected.status === 113 };
 }
 
 function defaultRunner(command, args, options) {
@@ -196,10 +204,6 @@ function restoreFile(file, content) {
 
 function readBuffer(file) {
   try { return fs.readFileSync(file); } catch { return null; }
-}
-
-function isFile(file) {
-  try { return fs.statSync(file).isFile(); } catch { return false; }
 }
 
 function hash(value) {

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 
+const packageVersion = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+
 function run(...args) {
   return spawnSync(process.execPath, ["src/cli.js", ...args], {
     cwd: process.cwd(),
@@ -21,6 +23,10 @@ test("lightweight bootstrap preserves version, help, and manual contracts", () =
   assert.equal(JSON.parse(version.stdout).protocolVersion, "agentshell.version.v1");
   assert.ok(JSON.parse(help.stdout).commands.includes("agentshell start [--compact] [--profile]"));
   assert.equal(JSON.parse(manual.stdout).protocolVersion, "agentshell.manual.v1");
+  for (const result of [version, help, manual, run("-v"), run("version"), run("manual", "--full"), run("manual", "--topic", "reference")]) {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).version, packageVersion);
+  }
 });
 
 test("bootstrap defers the full runtime and still dispatches project commands", () => {

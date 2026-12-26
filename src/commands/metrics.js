@@ -557,9 +557,12 @@ function taskForTrend(summary, run) {
 }
 
 function freshnessFor(events, operations, runs) {
-  const latestMs = Math.max(0, ...events.map((event) => dateValue(event.createdAt)),
-    ...operations.map((operation) => dateValue(operation.createdAt)),
-    ...runs.map((run) => dateValue(run.updatedAt)));
+  let latestMs = 0;
+  for (const [entries, timestamp] of [[events, "createdAt"], [operations, "createdAt"], [runs, "updatedAt"]]) {
+    for (const entry of entries) {
+      latestMs = Math.max(latestMs, dateValue(entry[timestamp]));
+    }
+  }
   if (latestMs === 0) {
     return { status: "empty", latestAt: null, ageMs: null, staleAfterMs: FRESHNESS_WINDOW_MS };
   }

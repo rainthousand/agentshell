@@ -20,9 +20,12 @@ const ASSETS = new Map([
 
 export async function startDashboard(root, options = {}) {
   const instanceId = options.instanceId || crypto.randomUUID();
-  options = { ...options, instanceId };
+  options = { ...options, instanceId, processIdentity: processIdentity(process.pid) };
   const singleton = options.singleton !== false;
-  const runtime = runtimePaths(options);
+  if (singleton && !options.processIdentity) {
+    throw new Error("Dashboard process identity unavailable; refusing persistent singleton (process inspection may be denied)");
+  }
+  const runtime = singleton ? runtimePaths(options) : null;
   if (singleton) {
     const existing = await claimDashboard(root, runtime, options);
     if (existing) {
@@ -37,13 +40,14 @@ export async function startDashboard(root, options = {}) {
   try {
     address = await listen(server, requestedPort);
   } catch (error) {
-    if (singleton) releaseRuntime(runtime, process.pid);
+    if (singleton) releaseRuntime(runtime, process.pid, instanceId);
     throw error;
   }
   const url = `http://127.0.0.1:${address.port}/`;
   const metadata = {
     pid: process.pid,
     instanceId,
+    processIdentity: options.processIdentity,
     root: path.resolve(root),
     version: pluginVersion(options),
     globalService: options.globalService === true || process.env.AGENTSHELL_DASHBOARD_GLOBAL_SERVICE === "1",
@@ -58,9 +62,8 @@ export async function startDashboard(root, options = {}) {
     if (closed) return;
     closed = true;
     await closeServer(server);
-    if (singleton) releaseRuntime(runtime, process.pid);
+    if (singleton) releaseRuntime(runtime, process.pid, instanceId);
     if (launch.stop) launch.stop();
-    else if (isNativeSurface(launch.surface)) stopNativeWindows();
   };
   if (singleton && options.monitorParent !== false) monitorParent(close);
 
@@ -69,8 +72,9 @@ export async function startDashboard(root, options = {}) {
 
 export async function dashboardStatus(options = {}) {
   const runtime = runtimePaths(options);
-  const state = readJson(runtime.state);
-  const healthy = Boolean(state && isProcessAlive(state.pid) && await healthReady(state.url, state.instanceId));
+  const records = runtimeRecords(runtime);
+  const state = records.state.value;
+  const healthy = await verifiedOwner(runtime, records) && ownerStillVerified(runtime, records);
   return {
     ok: true,
     protocolVersion: "agentshell.dashboard-control.v1",
@@ -81,11 +85,13 @@ export async function dashboardStatus(options = {}) {
 
 export async function stopDashboard(options = {}) {
   const runtime = runtimePaths(options);
-  const state = readJson(runtime.state);
+  const records = runtimeRecords(runtime);
+  const state = records.state.value;
   let stopped = true;
   let reason = null;
-  if (state?.pid && state.pid !== process.pid && isProcessAlive(state.pid)) {
-    if (!await healthReady(state.url, state.instanceId)) {
+  if (state?.pid && isProcessAlive(state.pid)) {
+    if (state.pid === process.pid || !await verifiedOwner(runtime, records)
+      || !ownerStillVerified(runtime, records)) {
       stopped = false;
       reason = "instance-unverified";
     } else {
@@ -95,9 +101,13 @@ export async function stopDashboard(options = {}) {
       if (!stopped) reason = "process-did-not-exit";
     }
   }
+  if (stopped && !deadRecords(records)) {
+    stopped = false;
+    reason = "instance-unverified";
+  }
   if (stopped) {
-    releaseRuntime(runtime, state?.pid);
-    stopNativeWindows();
+    stopped = removeRecords(runtime, records, true);
+    if (!stopped) reason = "owner-records-changed";
   }
   return {
     ok: stopped,
@@ -123,6 +133,8 @@ function dashboardSession(server, metadata, launch, reused, close, options) {
       opened: launch.opened,
       surface: launch.surface,
       nativeAppAvailable: fs.existsSync(dashboardApp(options)),
+      nativeAppCleanup: launch.stop ? "owned-child"
+        : ["menu-bar", "desktop-window"].includes(launch.surface) ? "manual-quit" : "none",
       readOnly: true,
       privacy: {
         localOnly: true,
@@ -140,7 +152,7 @@ function launchSurface(url, options) {
   const preferred = options.surface || (process.platform === "darwin" ? "menubar" : "browser");
   const app = dashboardApp(options);
   if (["menubar", "window"].includes(preferred) && process.platform === "darwin" && fs.existsSync(app)) {
-    stopNativeWindows();
+    // Apps launched via `open` are untracked: preserve them for manual Quit.
     if (process.env.AGENTSHELL_DASHBOARD_GLOBAL_SERVICE === "1") {
       return launchManagedNativeApp(app, url, preferred === "window");
     }
@@ -182,10 +194,6 @@ function launchManagedNativeApp(app, url, showWindow) {
   }
 }
 
-function isNativeSurface(surface) {
-  return surface === "menu-bar" || surface === "desktop-window";
-}
-
 function runtimePaths(options) {
   const dir = path.resolve(options.runtimeDir || path.join(os.homedir(), ".agentshell"));
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -196,46 +204,42 @@ function runtimePaths(options) {
   };
 }
 
-async function reusableDashboard(root, runtime, options) {
-  const state = readJson(runtime.state);
-  if (!state || (!state.globalService && state.root !== path.resolve(root)) || state.version !== pluginVersion(options)) return null;
-  if (!isProcessAlive(state.pid) || !await healthReady(state.url, state.instanceId)) return null;
-  return state;
-}
-
 async function claimDashboard(root, runtime, options) {
   for (let attempt = 0; attempt < 50; attempt += 1) {
-    const reusable = await reusableDashboard(root, runtime, options);
-    if (reusable) return reusable;
-
-    const state = readJson(runtime.state);
-    if (state?.pid && !isProcessAlive(state.pid)) {
-      const owner = readJson(runtime.lock);
-      fs.rmSync(runtime.state, { force: true });
-      if ((owner?.pid === state.pid && owner?.instanceId === state.instanceId) || lockIsStale(runtime.lock)) {
-        fs.rmSync(runtime.lock, { force: true });
+    const records = runtimeRecords(runtime);
+    const state = records.state.value;
+    if (state && isProcessAlive(state.pid)) {
+      if (!await verifiedOwner(runtime, records) || !ownerStillVerified(runtime, records)) {
+        throw new Error("Existing Dashboard instance-unverified; preserving runtime owner records");
       }
-    }
-    if (state?.pid && state.pid !== process.pid && isProcessAlive(state.pid)) {
-      const owner = readJson(runtime.lock);
-      const owned = owner?.pid === state.pid && owner?.instanceId === state.instanceId;
-      if (owned) {
-        try { process.kill(state.pid, "SIGTERM"); } catch {}
-        await waitForExit(state.pid, 1500);
-        if (isProcessAlive(state.pid)) {
-          throw new Error("Existing AgentShell Dashboard did not stop; refusing to start a competing singleton");
+      if ((state.globalService || state.root === path.resolve(root)) && state.version === pluginVersion(options)) return state;
+      // No await may separate the final record/process check from the signal.
+      if (state.pid === process.pid || !ownerStillVerified(runtime, records)) {
+        throw new Error("Existing Dashboard instance-unverified; refusing replacement");
+      }
+      try { process.kill(state.pid, "SIGTERM"); } catch {}
+      await waitForExit(state.pid, 1500);
+      if (isProcessAlive(state.pid)) {
+        throw new Error("Existing AgentShell Dashboard did not stop; refusing to start a competing singleton");
+      }
+      if (!removeRecords(runtime, records, true)) throw new Error("Dashboard owner records changed during replacement");
+    } else if (records.state.exists || records.lock.exists) {
+      if (!deadRecords(records)) {
+        // A live lock without state may still be starting. Never age out its PID.
+        if (!records.state.exists && records.lock.value && isProcessAlive(records.lock.value.pid)) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          continue;
         }
+        throw new Error("Existing Dashboard instance-unverified; preserving runtime owner records");
       }
-      fs.rmSync(runtime.state, { force: true });
-      if (owned || lockIsStale(runtime.lock)) fs.rmSync(runtime.lock, { force: true });
+      if (!removeRecords(runtime, records)) throw new Error("Dashboard owner records changed during cleanup");
     }
 
     try {
-      acquireLock(runtime.lock, { pid: process.pid, instanceId: options.instanceId });
+      acquireLock(runtime.lock, { pid: process.pid, instanceId: options.instanceId, processIdentity: options.processIdentity });
       return null;
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
-      if (!state && lockIsStale(runtime.lock)) fs.rmSync(runtime.lock, { force: true });
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
@@ -248,26 +252,88 @@ function acquireLock(file, owner) {
   fs.closeSync(descriptor);
 }
 
-function lockIsStale(file) {
-  try { return Date.now() - fs.statSync(file).mtimeMs > 5000; } catch { return true; }
+function releaseRuntime(runtime, expectedPid, instanceId) {
+  const records = runtimeRecords(runtime);
+  const owned = (record) => !record.exists || (record.value?.pid === expectedPid && record.value?.instanceId === instanceId);
+  if (owned(records.state) && owned(records.lock)) removeRecords(runtime, records);
 }
 
-function releaseRuntime(runtime, expectedPid) {
-  const state = readJson(runtime.state);
-  if (!state || !expectedPid || state.pid === expectedPid) {
-    fs.rmSync(runtime.state, { force: true });
-    fs.rmSync(runtime.lock, { force: true });
+function runtimeRecords(runtime) {
+  return { state: ownerRecord(runtime.state), lock: ownerRecord(runtime.lock) };
+}
+
+function ownerRecord(file) {
+  try {
+    const raw = fs.readFileSync(file, "utf8");
+    const stat = fs.statSync(file, { bigint: true });
+    const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+    let value = null;
+    try { value = JSON.parse(raw); } catch {}
+    return { exists: true, raw, stamp, value };
+  } catch (error) {
+    return { exists: error.code !== "ENOENT", raw: null, stamp: null, value: null };
   }
+}
+
+function recordsUnchanged(runtime, records, allowMissing = false) {
+  const current = runtimeRecords(runtime);
+  return ["state", "lock"].every((key) => (allowMissing && !current[key].exists)
+    || (current[key].exists === records[key].exists
+      && current[key].raw === records[key].raw && current[key].stamp === records[key].stamp));
+}
+
+function removeRecords(runtime, records, allowMissing = false) {
+  if (!recordsUnchanged(runtime, records, allowMissing)) return false;
+  fs.rmSync(runtime.state, { force: true });
+  fs.rmSync(runtime.lock, { force: true });
+  return true;
+}
+
+function deadRecords(records) {
+  return [records.state, records.lock].every((record) => !record.exists
+    || (Number.isInteger(record.value?.pid) && record.value.pid > 0 && !isProcessAlive(record.value.pid)));
+}
+
+function ownerStillVerified(runtime, records) {
+  const state = records.state.value;
+  const owner = records.lock.value;
+  return Boolean(state && owner && typeof state.instanceId === "string" && state.instanceId.length > 0
+    && typeof state.processIdentity === "string" && state.processIdentity.length > 0
+    && owner.pid === state.pid && owner.instanceId === state.instanceId
+    && owner.processIdentity === state.processIdentity && isProcessAlive(state.pid)
+    && processIdentity(state.pid) === state.processIdentity && recordsUnchanged(runtime, records));
+}
+
+async function verifiedOwner(runtime, records) {
+  if (!ownerStillVerified(runtime, records)) return false;
+  if (!await healthReady(records.state.value)) return false;
+  return ownerStillVerified(runtime, records);
+}
+
+function processIdentity(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    if (process.platform === "linux") {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      const start = stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[19];
+      const boot = fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      return start && boot ? `linux:${boot}:${start}` : null;
+    }
+    if (process.platform === "darwin") {
+      const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], {
+        encoding: "utf8", timeout: 500, env: { ...process.env, LC_ALL: "C" }
+      });
+      const start = result.stdout?.trim();
+      return result.status === 0 && start ? `darwin:${start}` : null;
+    }
+  } catch {}
+  return null;
 }
 
 function writeJsonAtomic(file, value) {
   const temporary = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(temporary, file);
-}
-
-function readJson(file) {
-  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; }
 }
 
 function pluginVersion(options) {
@@ -281,15 +347,22 @@ function pluginVersion(options) {
 
 function isProcessAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch { return false; }
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code !== "ESRCH"; }
 }
 
-async function healthReady(url, instanceId) {
-  if (typeof url !== "string" || typeof instanceId !== "string") return false;
+async function healthReady(state) {
+  if (typeof state.url !== "string") return false;
   try {
-    const response = await fetch(new URL("/api/health", url), { signal: AbortSignal.timeout(500) });
+    const url = new URL(state.url);
+    if (state.url !== url.href || url.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(url.hostname)
+      || url.username || url.password || url.pathname !== "/" || url.search || url.hash) return false;
+    const response = await fetch(new URL("/api/health", url), {
+      signal: AbortSignal.timeout(500), redirect: "error"
+    });
     const payload = await response.json();
-    return response.ok && payload.instanceId === instanceId;
+    return response.ok && payload.ok === true && payload.protocolVersion === PROTOCOL_VERSION
+      && payload.pid === state.pid && payload.instanceId === state.instanceId
+      && payload.processIdentity === state.processIdentity;
   } catch { return false; }
 }
 
@@ -303,11 +376,6 @@ async function waitForExit(pid, timeoutMs) {
 function closeServer(server) {
   if (!server?.listening) return Promise.resolve();
   return new Promise((resolve) => server.close(resolve));
-}
-
-function stopNativeWindows() {
-  if (process.platform !== "darwin") return;
-  spawnSync("pkill", ["-TERM", "-x", "AgentShellDashboard"], { stdio: "ignore" });
 }
 
 function monitorParent(close) {
@@ -336,6 +404,8 @@ function createServer(root, options) {
         return sendJson(response, 200, {
           ok: true,
           protocolVersion: PROTOCOL_VERSION,
+          pid: process.pid,
+          processIdentity: options.processIdentity,
           instanceId: options.instanceId,
           ...(snapshotLifecycle ? { snapshotLifecycle } : {})
         });

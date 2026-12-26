@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 
 const script = "scripts/package-lifecycle-smoke.js";
+const packageVersion = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const standaloneAvailable = fs.existsSync(path.resolve("bin", "agentshell-darwin-arm64"));
 const deliveryPlatformSupported = process.platform === "darwin" && process.arch === "arm64";
 
@@ -22,7 +23,7 @@ test("delivery package completes isolated install, doctor, update, and uninstall
   const output = JSON.parse(result.stdout);
   assert.equal(output.ok, true);
   assert.equal(output.protocolVersion, "agentshell.package-lifecycle-smoke.v1");
-  assert.equal(output.packageVersion, "1.0.0");
+  assert.equal(output.packageVersion, packageVersion);
   assert.deepEqual(output.steps.map(({ action }) => action), ["install", "doctor", "update", "uninstall"]);
   assert.equal(output.steps.every(({ ok }) => ok), true);
   assert.equal(output.steps.find(({ action }) => action === "doctor").checks.codex, true);

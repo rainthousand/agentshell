@@ -9,6 +9,31 @@ All notable changes to AgentShell are documented here.
   Release CI baseline; build reports distinguish actual versions, supported
   ranges, and baseline versions.
 
+## 1.0.2 - Local Candidate
+
+- Bind Dashboard control to process identity, matching runtime ownership records
+  and a loopback health handshake instead of trusting a recorded PID alone.
+- Preserve unverified live owners and refuse destructive replacement or shutdown.
+- Avoid process-name-based native window termination.
+- Check managed service ownership before stopping a service; preserve modified,
+  missing-receipt and otherwise unmanaged service files.
+- Block setup rollback before restoring files when service ownership is unverified.
+- Preserve installation dependencies when an unverified service prevents safe
+  uninstall, instead of leaving a retained service with a missing executable.
+- Compute metrics freshness without expanding large histories into function
+  arguments, avoiding stack overflow in long-lived global dashboards.
+
+## 1.0.1 - Local Candidate
+
+- Store default trial exports under `~/.agentshell/exports/`; explicit `--out`
+  remains available for sharing.
+- Keep active workflow updates atomic and locked; archive final workflow states
+  instead of repeatedly appending complete intermediate snapshots.
+- Avoid rewriting the verified-savings ledger when no contribution, migration or
+  retention change occurs.
+- Bound managed marketplace backups while protecting current rollback references.
+- Document local data ownership, cleanup boundaries and retained evidence.
+
 ## 1.0.0 - 2026-07-16
 
 - Freeze the first stable local CLI and Codex plugin product contract.

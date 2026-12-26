@@ -6,6 +6,7 @@ import os from "node:os";
 import { spawnSync } from "node:child_process";
 
 const launcher = path.join(process.cwd(), "bin", "agentshell");
+const packageVersion = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 for (const mode of ["absolute", "relative", "bare"]) {
   test(`relocated native launcher supports ${mode} paths without dirname`, (t) => {
@@ -44,7 +45,7 @@ test("plugin launcher runs the source CLI during development", () => {
     encoding: "utf8"
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /1\.0\.0/);
+  assert.equal(JSON.parse(result.stdout).version, packageVersion);
 });
 
 test("plugin launcher verifies a native release before first execution", () => {

@@ -447,7 +447,6 @@ test("setupCodex manages the macOS Dashboard service across install, doctor, upd
   assert.equal(installed.dashboardService.status, "running");
   assert.equal(fs.existsSync(plist), true);
   assert.deepEqual(launchctlCalls(calls), [
-    ["bootout", "gui/501/com.agentshell.dashboard"],
     ["bootstrap", "gui/501", plist],
     ["print", "gui/501/com.agentshell.dashboard"]
   ]);
@@ -474,6 +473,74 @@ test("setupCodex manages the macOS Dashboard service across install, doctor, upd
   assert.equal(removed.dashboardService.status, "removed");
   assert.equal(fs.existsSync(plist), false);
   assert.deepEqual(launchctlCalls(calls), [["bootout", "gui/501/com.agentshell.dashboard"]]);
+});
+
+for (const action of ["rollback", "uninstall"]) {
+for (const ownership of ["modified", "missing-receipt", "missing-plist"]) {
+  test(`setupCodex ${action} preserves recovery and current files for ${ownership} service`, async (t) => {
+    const fixture = makeFixture();
+    t.after(() => fs.rmSync(path.dirname(fixture.home), { recursive: true, force: true }));
+    const calls = [];
+    const options = { ...fixture, uid: 501, allowUserServiceManagement: true, runCommand: successfulRunner(calls) };
+    assert.equal((await setupCodex("install", options)).ok, true);
+    assert.equal((await setupCodex("update", options)).ok, true);
+    const plist = path.join(fixture.home, "Library/LaunchAgents/com.agentshell.dashboard.plist");
+    const record = path.join(fixture.home, ".agentshell/standalone-install.json");
+    if (ownership === "modified") fs.appendFileSync(plist, "<!-- user edit -->\n");
+    if (ownership === "missing-receipt") {
+      const value = JSON.parse(fs.readFileSync(record, "utf8"));
+      delete value.dashboardService;
+      fs.writeFileSync(record, JSON.stringify(value));
+    }
+    if (ownership === "missing-plist") fs.unlinkSync(plist);
+    const files = [record, path.join(fixture.home, ".local/bin/agentshell"),
+      path.join(fixture.home, "plugins/agentshell/.codex-plugin/plugin.json"),
+      path.join(fixture.home, ".agentshell/setup-rollback.json")];
+    if (fs.existsSync(plist)) files.push(plist);
+    const before = files.map(file => fs.readFileSync(file));
+    calls.length = 0;
+    const result = await setupCodex(action, options);
+    assert.equal(result.ok, false);
+    if (action === "rollback") {
+      assert.equal(result.rollback.status, "blocked");
+      assert.equal(result.rollback.available, true);
+    } else {
+      assert.equal(result.nativeCli.status, "preserved");
+    }
+    assert.equal(result.error.code, action === "rollback"
+      ? "ROLLBACK_SERVICE_OWNERSHIP_UNVERIFIED" : "DASHBOARD_SERVICE_OWNERSHIP_UNVERIFIED");
+    assert.deepEqual(calls, []);
+    files.forEach((file, index) => assert.deepEqual(fs.readFileSync(file), before[index]));
+    if (ownership === "missing-plist") assert.equal(fs.existsSync(plist), false);
+  });
+}
+}
+
+test("setupCodex uninstall remains idempotent without a service receipt or plist", async (t) => {
+  const fixture = makeFixture();
+  t.after(() => fs.rmSync(path.dirname(fixture.home), { recursive: true, force: true }));
+  const calls = [];
+  const result = await setupCodex("uninstall", {
+    ...fixture, uid: 501, allowUserServiceManagement: true, runCommand: successfulRunner(calls)
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.dashboardService.status, "not-managed");
+  assert.deepEqual(calls, []);
+});
+
+test("setupCodex rollback restores a verified managed macOS service", async (t) => {
+  const fixture = makeFixture();
+  t.after(() => fs.rmSync(path.dirname(fixture.home), { recursive: true, force: true }));
+  const calls = [];
+  const options = { ...fixture, uid: 501, allowUserServiceManagement: true, runCommand: successfulRunner(calls) };
+  assert.equal((await setupCodex("install", options)).ok, true);
+  assert.equal((await setupCodex("update", options)).ok, true);
+  calls.length = 0;
+  const result = await setupCodex("rollback", options);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.rollback.status, "restored");
+  assert.equal(result.dashboardService.status, "running");
+  assert.ok(launchctlCalls(calls).some(args => args[0] === "bootstrap"));
 });
 
 test("setupCodex reports and rolls back a Dashboard service bootstrap failure", async () => {

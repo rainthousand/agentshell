@@ -14,7 +14,7 @@ function compactManual() {
     protocolVersion: PROTOCOL_VERSION,
     compact: true,
     name: "AgentShell",
-    version: "1.0.0",
+    version: "1.0.2",
     purpose: "Compact, structured local commands for AI coding agents.",
     firstPass: {
       command: "agentshell start --compact",
@@ -189,7 +189,7 @@ function topicManual(topic) {
     protocolVersion: PROTOCOL_VERSION,
     compact: true,
     name: "AgentShell",
-    version: "1.0.0",
+    version: "1.0.2",
     topic,
     ...payload,
     full: "agentshell manual --full"
@@ -202,7 +202,7 @@ function fullManual() {
     protocolVersion: PROTOCOL_VERSION,
     compact: false,
     name: "AgentShell",
-    version: "1.0.0",
+    version: "1.0.2",
     purpose: "Structured local execution for AI coding agents with compact JSON output, task-level run status, hash-checked edits, and undo.",
     commandMap: [
       {

@@ -19,11 +19,11 @@ async function main() {
       ok: true,
       protocolVersion: "agentshell.version.v1",
       name: "agentshell",
-      version: "1.0.0"
+      version: "1.0.2"
     });
   } else if (!command || command === "--help" || command === "-h") {
     const { HELP_COMMANDS } = await import("./core/command-registry.js");
-    printJson({ ok: true, name: "agentshell", version: "1.0.0", commands: HELP_COMMANDS });
+    printJson({ ok: true, name: "agentshell", version: "1.0.2", commands: HELP_COMMANDS });
   } else if (command === "manual") {
     const parsed = parseManualOptions(args.slice(1));
     if (!parsed.ok) {

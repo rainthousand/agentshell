@@ -299,11 +299,18 @@ async function remove(context) {
     record?.dashboardService,
     dashboardServiceOptions(context, dryRun)
   );
-  if (!dashboardService.ok) {
+  const serviceUnverified = dashboardService.status === "preserved-modified"
+    || (dashboardService.status === "not-managed" && Boolean(record?.dashboardService));
+  if (!dashboardService.ok || serviceUnverified) {
     return report(false, "uninstall", context, {
       nativeCli: { ok: true, status: "preserved", path: paths.installedCli },
       dashboardService: compactDashboardService(dashboardService),
-      error: { code: "DASHBOARD_SERVICE_STOP_FAILED", message: "The managed Dashboard service is still loaded; installation state was preserved." }
+      error: {
+        code: serviceUnverified ? "DASHBOARD_SERVICE_OWNERSHIP_UNVERIFIED" : "DASHBOARD_SERVICE_STOP_FAILED",
+        message: serviceUnverified
+          ? "Dashboard service ownership is unverified; uninstall preserved the service and its installation dependencies."
+          : "The managed Dashboard service is still loaded; installation state was preserved."
+      }
     });
   }
   const lifecycle = uninstall({
@@ -412,11 +419,17 @@ async function restorePrevious(context) {
     currentRecord?.dashboardService,
     dashboardServiceOptions(context, false)
   );
-  if (!dashboardRemoved.ok) {
+  const serviceUnverified = ["preserved-modified", "not-managed"].includes(dashboardRemoved.status);
+  if (!dashboardRemoved.ok || serviceUnverified) {
     return report(false, "rollback", context, {
       rollback: { ok: false, status: "blocked", available: true },
       dashboardService: compactDashboardService(dashboardRemoved),
-      error: { code: "ROLLBACK_SERVICE_STOP_FAILED", message: "The current Dashboard service could not be stopped safely." }
+      error: {
+        code: serviceUnverified ? "ROLLBACK_SERVICE_OWNERSHIP_UNVERIFIED" : "ROLLBACK_SERVICE_STOP_FAILED",
+        message: serviceUnverified
+          ? "Dashboard service ownership is unverified; rollback preserved the current files and recovery snapshot."
+          : "The current Dashboard service could not be stopped safely."
+      }
     });
   }
 

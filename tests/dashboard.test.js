@@ -147,7 +147,7 @@ test("dashboard serves local read-only UI and metrics with security headers", as
 
     const api = await fetch(new URL("/api/metrics", session.report.url));
     const data = await api.json();
-    assert.equal(api.status, 200);
+    assert.equal(api.status, 200, JSON.stringify(data));
     assert.equal(data.protocolVersion, "agentshell.metrics.v2");
     assert.equal(data.dashboard.scope, "global");
     assert.ok(data.dashboard.totals);
@@ -156,6 +156,8 @@ test("dashboard serves local read-only UI and metrics with security headers", as
     const health = await fetch(new URL("/api/health", session.report.url));
     const healthData = await health.json();
     assert.equal(healthData.protocolVersion, "agentshell.dashboard.v1");
+    assert.equal(healthData.pid, process.pid);
+    assert.equal(typeof healthData.processIdentity, "string");
     assert.equal(typeof healthData.instanceId, "string");
     assert.ok(healthData.instanceId.length > 10);
 
@@ -290,6 +292,7 @@ test("managed global Dashboard is reused from a different project root", async (
     open: false,
     runtimeDir,
     monitorParent: false,
+    home: runtimeDir,
     globalService: true
   });
   try {
