@@ -14,6 +14,76 @@ import {
 
 const moduleFile = fileURLToPath(new URL("../src/core/verified-savings-ledger.js", import.meta.url));
 
+test("duplicate and empty updates preserve ledger bytes, mtime, and updatedAt", () => {
+  const home = temporaryHome("noop");
+  const contributions = fixtureContributions("noop", 4_000, 400);
+  const options = { home, now: Date.parse("2026-08-27T12:00:00Z"), timeZone: "UTC" };
+  updateVerifiedSavingsLedger(contributions, options);
+  const file = ledgerFile(home);
+  fs.utimesSync(file, new Date(0), new Date(0));
+  const before = fs.readFileSync(file, "utf8");
+  const mtime = fs.statSync(file).mtimeMs;
+  for (const input of [contributions, {}, undefined]) {
+    updateVerifiedSavingsLedger(input, { ...options, now: options.now + 60_000 });
+    assert.equal(fs.readFileSync(file, "utf8"), before);
+    assert.equal(fs.statSync(file).mtimeMs, mtime);
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).updatedAt, JSON.parse(before).updatedAt);
+  }
+  const report = updateVerifiedSavingsLedger(fixtureContributions("new", 2_000, 200), {
+    ...options, now: options.now + 120_000
+  });
+  assert.equal(report.allTime.contextTokens, 1_350);
+  assert.notEqual(fs.readFileSync(file, "utf8"), before);
+  assert.notEqual(fs.statSync(file).mtimeMs, mtime);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).updatedAt, "2026-08-27T12:02:00.000Z");
+});
+
+test("empty updates do not create a ledger file", () => {
+  const home = temporaryHome("empty");
+  const report = updateVerifiedSavingsLedger({}, { home, timeZone: "UTC" });
+  assert.equal(report.allTime.contextTokens, 0);
+  assert.equal(fs.existsSync(ledgerFile(home)), false);
+  assert.equal(fs.existsSync(`${ledgerFile(home)}.lock`), false);
+});
+
+test("new zero-value time contributions persist deduplication state", () => {
+  const home = temporaryHome("zero-time");
+  const options = { home, now: Date.parse("2026-08-27T12:00:00Z"), timeZone: "UTC" };
+  const contributions = { time: [{ key: key("zero-time"), at: "2026-08-26T23:59:59Z", savedMs: 0 }] };
+  updateVerifiedSavingsLedger(contributions, options);
+  const file = ledgerFile(home);
+  const bytes = fs.readFileSync(file, "utf8");
+  const stored = JSON.parse(bytes);
+  assert.equal(stored.seenCount, 1);
+  assert.deepEqual(Object.keys(stored.daily), ["2026-08-26"]);
+  assert.deepEqual(stored.totals, { rawChars: 0, compactChars: 0, timeMs: 0 });
+  updateVerifiedSavingsLedger(contributions, { ...options, now: options.now + 60_000 });
+  assert.equal(fs.readFileSync(file, "utf8"), bytes);
+});
+
+test("retention-only updates persist pruning without reducing cumulative totals", () => {
+  const home = temporaryHome("prune");
+  const options = { home, now: Date.parse("2026-08-27T12:00:00Z"), timeZone: "UTC" };
+  updateVerifiedSavingsLedger(fixtureContributions("prune", 4_000, 400), options);
+  const file = ledgerFile(home);
+  const ledger = JSON.parse(fs.readFileSync(file, "utf8"));
+  ledger.daily = Object.fromEntries(Array.from({ length: 401 }, (_, index) => [
+    new Date(Date.UTC(2024, 0, index + 1)).toISOString().slice(0, 10),
+    { rawChars: 10, compactChars: 1, timeMs: 0 }
+  ]));
+  const dates = Object.keys(ledger.daily).sort();
+  fs.writeFileSync(file, JSON.stringify(ledger));
+  updateVerifiedSavingsLedger({}, { ...options, now: options.now + 60_000 });
+  const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.deepEqual(Object.keys(stored.daily).sort(), dates.slice(1));
+  assert.deepEqual(stored.totals, ledger.totals);
+  assert.equal(stored.seenCount, ledger.seenCount);
+  assert.equal(stored.updatedAt, "2026-08-27T12:01:00.000Z");
+  const bytes = fs.readFileSync(file, "utf8");
+  updateVerifiedSavingsLedger({}, { ...options, now: options.now + 120_000 });
+  assert.equal(fs.readFileSync(file, "utf8"), bytes);
+});
+
 test("ledger deterministically deduplicates contributions without storing paths or content", () => {
   const home = temporaryHome("private");
   const contributions = fixtureContributions("private", 4_000, 400);

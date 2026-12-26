@@ -11,6 +11,46 @@ function writePackage(root, scripts = { test: "node --test" }) {
   fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "trial-fixture", scripts }));
 }
 
+for (const desktopPresent of [true, false]) {
+  test(`trial export defaults to its data directory with Desktop ${desktopPresent ? "present" : "absent"}`, async (t) => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "agentshell-export-location-"));
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const root = path.join(base, "project");
+    const home = path.join(base, "home");
+    const state = path.join(root, ".agentshell");
+    const desktop = path.join(home, "Desktop");
+    fs.mkdirSync(state, { recursive: true });
+    fs.mkdirSync(home);
+    if (desktopPresent) fs.mkdirSync(desktop);
+    writePackage(root);
+    const now = new Date();
+    const createdAt = new Date(now.getTime() - 1000).toISOString();
+    fs.writeFileSync(path.join(state, "history.jsonl"), `${JSON.stringify({
+      id: "op_verify", type: "verify", ok: true, verificationMode: "full", createdAt
+    })}\n`);
+    fs.writeFileSync(path.join(state, "events.jsonl"), `${JSON.stringify({
+      command: "verify", ok: true, operationIds: ["op_verify"], estimatedTokens: 20, createdAt
+    })}\n`);
+
+    const result = await exportTrial(root, { home, now });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    const directory = path.join(home, ".agentshell", "exports");
+    assert.equal(path.dirname(result.file), directory);
+    assert.match(path.basename(result.file), /^agentshell-trial-\d{8}T\d{6}Z\.json$/);
+    assert.equal(JSON.parse(fs.readFileSync(result.file)).source, "agentshell-local-export");
+    if (process.platform !== "win32") assert.equal(fs.statSync(result.file).mode & 0o777, 0o600);
+    assert.equal(fs.readdirSync(root).some(name => name.startsWith("agentshell-trial-")), false);
+    assert.deepEqual(fs.existsSync(desktop) ? fs.readdirSync(desktop) : [], []);
+
+    const out = path.join(base, "share", "evidence.json");
+    const shared = await exportTrial(root, { home, now, out });
+    assert.equal(shared.ok, true, JSON.stringify(shared));
+    assert.equal(shared.file, out);
+    assert.equal(fs.existsSync(out), true);
+    assert.equal(fs.readdirSync(directory).length, 1);
+  });
+}
+
 test("trial export writes a redacted collector-ready evidence bundle", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agentshell-trial-export-"));
   const state = path.join(root, ".agentshell");

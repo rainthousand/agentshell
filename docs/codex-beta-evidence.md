@@ -9,8 +9,14 @@ fixtures. The user-facing collection step can verify and export in one command:
 agentshell trial export --verify --rating 5
 ```
 
-The command writes `agentshell-trial-<timestamp>.json` to the user's Desktop when
-available. A user who does not work in a terminal can ask Codex:
+The command writes `~/.agentshell/exports/agentshell-trial-<timestamp>.json` by
+default. For sharing, choose an explicit destination:
+
+```bash
+agentshell trial export --verify --rating 5 --out ./trial-evidence.json
+```
+
+A user who does not work in a terminal can ask Codex:
 
 > Please run `agentshell trial export --verify --rating 5` in this project, then
 > tell me where the exported file is.

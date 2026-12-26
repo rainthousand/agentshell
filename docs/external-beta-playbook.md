@@ -13,8 +13,8 @@ This beta takes one normal Codex task and one final export command. No source co
    agentshell trial export --verify --rating 1-5
    ```
 
-   Replace `1-5` with your rating, for example `--rating 5`. The command verifies the project again and writes an `agentshell-trial-*.json` file to your Desktop.
-5. Open the JSON once to review it, then send that Desktop file to the beta coordinator. Do not send the project, screenshots, or terminal logs.
+   Replace `1-5` with your rating, for example `--rating 5`. The command verifies the project again and writes `~/.agentshell/exports/agentshell-trial-<timestamp>.json` by default. For sharing, choose an explicit destination with `agentshell trial export --verify --rating 5 --out ./trial-evidence.json`.
+5. Open the exported JSON once to review it, then send it to the beta coordinator. Do not send the project, screenshots, or terminal logs.
 
 ## When export does not work
 

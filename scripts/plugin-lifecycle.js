@@ -39,13 +39,14 @@ export function installOrUpdate(options = {}) {
     fs.renameSync(paths.staging, paths.target);
     if (options.failAfterSwap) throw new Error("simulated post-swap failure");
     upsertMarketplace(paths.marketplace, marketplaceEntry());
-    writeJsonAtomic(paths.transaction, {
+    const transaction = {
       action,
       backup,
       marketplaceBackup: saveMarketplaceBackup(paths, marketplaceBefore),
       createdAt: new Date().toISOString()
-    });
-    pruneBackups(paths.backups, 3);
+    };
+    writeJsonAtomic(paths.transaction, transaction);
+    pruneBackups(paths.backups, 3, [transaction.backup, transaction.marketplaceBackup]);
     return report(true, action, paths, { backup, rollbackAvailable: Boolean(backup), legacyDashboardMigration });
   } catch (error) {
     fs.rmSync(paths.staging, { recursive: true, force: true });
@@ -276,9 +277,19 @@ function validateStaging(staging) {
   if (!executable(path.join(staging, "bin", "agentshell"))) throw new Error("staged agentshell binary is not executable");
 }
 
-function pruneBackups(dir, keep) {
-  const entries = fs.readdirSync(dir).filter((name) => name.startsWith("plugin-")).sort().reverse();
-  for (const name of entries.slice(keep)) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+function pruneBackups(dir, keep, protectedPaths = []) {
+  const protectedFiles = new Set(protectedPaths.filter(Boolean).map(file => path.resolve(file)));
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  const groups = [
+    entries.filter(entry => entry.isDirectory() && /^plugin-\d+$/.test(entry.name)),
+    entries.filter(entry => entry.isFile() && /^marketplace-\d+\.json$/.test(entry.name))
+  ];
+  for (const group of groups) {
+    for (const entry of group.sort((a, b) => b.name.localeCompare(a.name)).slice(keep)) {
+      const file = path.join(dir, entry.name);
+      if (!protectedFiles.has(path.resolve(file))) fs.rmSync(file, { recursive: true, force: true });
+    }
+  }
 }
 
 function restoreFile(file, content) {

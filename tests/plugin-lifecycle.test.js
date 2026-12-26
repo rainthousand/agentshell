@@ -44,6 +44,25 @@ test("plugin lifecycle restores the previous install after a post-swap failure",
   assert.equal(fs.readFileSync(marker, "utf8"), "keep me");
 });
 
+test("plugin lifecycle prunes old marketplace backups without losing current rollback", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agentshell-backup-retention-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const options = { home, platform: "linux" };
+  assert.equal(installOrUpdate(options).ok, true);
+  const backups = path.join(home, ".agentshell", "backups");
+  for (let index = 0; index < 8; index++) {
+    fs.writeFileSync(path.join(backups, `marketplace-2000010100000000${index}.json`), "{}");
+  }
+  fs.writeFileSync(path.join(backups, "personal.json"), "{}");
+  assert.equal(installOrUpdate(options).ok, true);
+  const transaction = JSON.parse(fs.readFileSync(path.join(home, ".agentshell", "last-install.json")));
+  assert.equal(fs.readdirSync(backups).filter(name => /^marketplace-\d+\.json$/.test(name)).length, 3);
+  assert.equal(fs.existsSync(transaction.backup), true);
+  assert.equal(fs.existsSync(transaction.marketplaceBackup), true);
+  assert.equal(fs.existsSync(path.join(backups, "personal.json")), true);
+  assert.equal(rollback(options).rolledBack, true);
+});
+
 test("plugin lifecycle refuses a destructive rollback when the backup is missing", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "agentshell-lifecycle-missing-backup-"));
   const options = { home, platform: "linux" };

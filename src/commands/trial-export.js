@@ -72,7 +72,7 @@ export async function exportTrial(root, options = {}) {
     installedCandidates: options.installedCandidates
   });
   const installed = pluginStatus(packageRoot, { compact: true, packageRoot });
-  const outputFile = path.resolve(options.out || defaultOutputFile(exportedAt));
+  const outputFile = path.resolve(options.out || defaultOutputFile(exportedAt, options.home));
   const trialId = trialIdFor(exportedAt, options.id);
   const commandEvents = events.map(toShareableEvent);
   const finalVerification = finalVerificationFor(runSummary, standaloneVerification);
@@ -488,10 +488,8 @@ function measurementFor(events, operations) {
   };
 }
 
-function defaultOutputFile(now) {
-  const desktop = path.join(os.homedir(), "Desktop");
-  const parent = fs.existsSync(desktop) ? desktop : process.cwd();
-  return path.join(parent, `agentshell-trial-${timestamp(now)}.json`);
+function defaultOutputFile(now, home) {
+  return path.join(path.resolve(home || os.homedir()), ".agentshell", "exports", `agentshell-trial-${timestamp(now)}.json`);
 }
 
 function timestamp(date) {

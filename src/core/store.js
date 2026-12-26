@@ -43,37 +43,58 @@ export function appendEvent(root, event) {
 }
 
 export function createRun(root, node) {
-  const run = {
-    id: newId("run"),
-    status: "in_progress",
-    startedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    nodes: [withTimestamp(node)],
-    commandStats: [],
-    operationIds: []
-  };
-  run.operationIds = operationIdsForRun(run);
-  run.status = statusFor(run);
-  writeActiveRun(root, run);
-  appendRunSnapshot(root, run);
-  return run;
+  return withRunLock(root, () => {
+    const previous = readActiveRun(root);
+    archiveRun(root, previous);
+    const run = {
+      id: newId("run"),
+      status: "in_progress",
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      nodes: [withTimestamp(node)],
+      commandStats: [],
+      operationIds: []
+    };
+    run.operationIds = operationIdsForRun(run);
+    run.status = statusFor(run);
+    writeActiveRun(root, run);
+    return run;
+  });
 }
 
 export function readActiveRun(root) {
   const file = path.join(readableState(root), "active-run.json");
-  if (!fs.existsSync(file)) return null;
-  return withRunAttribution(JSON.parse(fs.readFileSync(file, "utf8")));
+  try {
+    return withRunAttribution(JSON.parse(fs.readFileSync(file, "utf8")));
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
 }
 
 export function clearActiveRun(root) {
-  const file = path.join(readableState(root), "active-run.json");
-  if (!fs.existsSync(file)) return null;
-  const run = withRunAttribution(JSON.parse(fs.readFileSync(file, "utf8")));
-  fs.unlinkSync(file);
-  return run;
+  if (!fs.existsSync(path.join(readableState(root), "active-run.json"))) return null;
+  return withRunLock(root, () => {
+    const file = path.join(readableState(root), "active-run.json");
+    if (!fs.existsSync(file)) return null;
+    const run = withRunAttribution(JSON.parse(fs.readFileSync(file, "utf8")));
+    archiveRun(root, run);
+    fs.unlinkSync(file);
+    return run;
+  });
 }
 
 export function readRuns(root) {
+  const runs = latestRuns(readArchivedRuns(root));
+  const active = readActiveRun(root);
+  if (active) {
+    runs.delete(active.id);
+    runs.set(active.id, active);
+  }
+  return [...runs.values()];
+}
+
+function readArchivedRuns(root) {
   const file = path.join(readableState(root), "runs.jsonl");
   if (!fs.existsSync(file)) return [];
   return fs.readFileSync(file, "utf8")
@@ -84,27 +105,29 @@ export function readRuns(root) {
 }
 
 export function appendRunNode(root, runId, node) {
-  const run = readActiveRun(root);
-  if (!run || run.id !== runId) return null;
-  run.nodes.push(withTimestamp(node));
-  run.operationIds = operationIdsForRun(run);
-  run.updatedAt = new Date().toISOString();
-  run.status = statusFor(run);
-  writeActiveRun(root, run);
-  appendRunSnapshot(root, run);
-  return run;
+  return withRunLock(root, () => {
+    const run = readActiveRun(root);
+    if (!run || run.id !== runId) return null;
+    run.nodes.push(withTimestamp(node));
+    run.operationIds = operationIdsForRun(run);
+    run.updatedAt = new Date().toISOString();
+    run.status = statusFor(run);
+    writeActiveRun(root, run);
+    return run;
+  });
 }
 
 export function appendRunCommandStats(root, runId, stats) {
-  const run = readActiveRun(root);
-  if (!run || run.id !== runId) return null;
-  run.commandStats.push(withTimestamp(stats));
-  run.operationIds = operationIdsForRun(run);
-  run.updatedAt = new Date().toISOString();
-  run.status = statusFor(run);
-  writeActiveRun(root, run);
-  appendRunSnapshot(root, run);
-  return run;
+  return withRunLock(root, () => {
+    const run = readActiveRun(root);
+    if (!run || run.id !== runId) return null;
+    run.commandStats.push(withTimestamp(stats));
+    run.operationIds = operationIdsForRun(run);
+    run.updatedAt = new Date().toISOString();
+    run.status = statusFor(run);
+    writeActiveRun(root, run);
+    return run;
+  });
 }
 
 export function readEvents(root) {
@@ -181,11 +204,91 @@ function readableState(root) {
 }
 
 function writeActiveRun(root, run) {
-  fs.writeFileSync(path.join(ensureState(root), "active-run.json"), `${JSON.stringify(run, null, 2)}\n`);
+  atomicWrite(path.join(ensureState(root), "active-run.json"), `${JSON.stringify(run)}\n`);
 }
 
-function appendRunSnapshot(root, run) {
-  fs.appendFileSync(path.join(ensureState(root), "runs.jsonl"), `${JSON.stringify(run)}\n`);
+function latestRuns(runs) {
+  const latest = new Map();
+  for (const run of runs) {
+    latest.delete(run.id);
+    latest.set(run.id, run);
+  }
+  return latest;
+}
+
+function archiveRun(root, run) {
+  const archived = readArchivedRuns(root);
+  const latest = latestRuns(archived);
+  if (run) {
+    latest.delete(run.id);
+    latest.set(run.id, run);
+  }
+  if (run || latest.size !== archived.length) {
+    atomicWrite(path.join(ensureState(root), "runs.jsonl"),
+      [...latest.values()].map((value) => `${JSON.stringify(value)}\n`).join(""));
+  }
+}
+
+function atomicWrite(file, content) {
+  const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporary, content, { flag: "wx", mode: 0o600 });
+    fs.renameSync(temporary, file);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
+function withRunLock(root, callback) {
+  const lock = path.join(ensureState(root), "run.lock");
+  const owner = `${process.pid}-${crypto.randomUUID()}`;
+  const started = Date.now();
+  while (true) {
+    try {
+      fs.mkdirSync(lock, { mode: 0o700 });
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      reapRunLock(lock);
+      if (Date.now() - started >= 5_000) throw new Error("Timed out waiting for run lock");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      continue;
+    }
+    try {
+      fs.writeFileSync(path.join(lock, owner), os.hostname(), { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      fs.rmdirSync(lock);
+      throw error;
+    }
+    break;
+  }
+  try {
+    // Migration is write-only and shares the read/modify/write critical section.
+    archiveRun(root, null);
+    return callback();
+  } finally {
+    fs.unlinkSync(path.join(lock, owner));
+    fs.rmdirSync(lock);
+  }
+}
+
+function reapRunLock(lock) {
+  try {
+    const owners = fs.readdirSync(lock);
+    if (owners.length !== 1 || !/^[1-9]\d*-[0-9a-f-]{36}$/.test(owners[0])) return;
+    const file = path.join(lock, owners[0]);
+    if (fs.readFileSync(file, "utf8") !== os.hostname()
+      || Date.now() - fs.statSync(file).mtimeMs < 30_000) return;
+    const pid = Number(owners[0].split("-")[0]);
+    if (!Number.isSafeInteger(pid)) return;
+    try { process.kill(pid, 0); return; } catch (error) {
+      if (error.code !== "ESRCH") return;
+    }
+    // Only the reaper that removes this exact owner may remove the directory.
+    fs.unlinkSync(file);
+    fs.rmdirSync(lock);
+  } catch (error) {
+    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) throw error;
+  }
 }
 
 function withRunAttribution(run) {

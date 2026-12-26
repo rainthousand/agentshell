@@ -14,11 +14,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function updateVerifiedSavingsLedger(contributions, options = {}) {
   return withVerifiedSavingsLedgerLock(options, () => {
-    const ledger = readLedgerUnlocked(options);
+    const state = {};
+    const ledger = readLedgerUnlocked(options, state);
+    const seenCount = ledger.seenCount;
     applyContributions(ledger, contributions);
-    pruneDailyBuckets(ledger);
-    ledger.updatedAt = new Date(options.now ?? Date.now()).toISOString();
-    writeLedgerUnlocked(ledger, options);
+    const pruned = pruneDailyBuckets(ledger);
+    if (ledger.seenCount !== seenCount || pruned || state.needsMigration) {
+      ledger.updatedAt = new Date(options.now ?? Date.now()).toISOString();
+      writeLedgerUnlocked(ledger, options);
+    }
     return ledgerReport(ledger, options);
   });
 }
@@ -70,11 +74,13 @@ function lockOwnerAlive(lock) {
   try { process.kill(pid, 0); return true; } catch (error) { return error?.code !== "ESRCH"; }
 }
 
-function readLedgerUnlocked(options) {
+function readLedgerUnlocked(options, state = {}) {
   const file = ledgerFile(options);
   try {
     const value = JSON.parse(fs.readFileSync(file, "utf8"));
-    return normalizeLedger(value);
+    const ledger = normalizeLedger(value);
+    state.needsMigration = value.version === 0;
+    return ledger;
   } catch (error) {
     if (error?.code !== "ENOENT") quarantineLedger(file, options);
     return emptyLedger();
@@ -192,7 +198,9 @@ function filterPositions(key) {
 
 function pruneDailyBuckets(ledger) {
   const dates = Object.keys(ledger.daily).sort();
-  for (const date of dates.slice(0, Math.max(0, dates.length - MAX_DAILY_BUCKETS))) delete ledger.daily[date];
+  const removed = dates.slice(0, Math.max(0, dates.length - MAX_DAILY_BUCKETS));
+  for (const date of removed) delete ledger.daily[date];
+  return removed.length > 0;
 }
 
 function ledgerReport(ledger, options) {

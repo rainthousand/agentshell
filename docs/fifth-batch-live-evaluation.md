@@ -69,7 +69,9 @@ The treatment used an approved frozen Node source bundle, not the installed
 standalone executable. Native delivery is separately built and smoke-verified;
 this pilot does not isolate native-launcher performance.
 
-Earlier probes and admission failures remain in local `.agentshell/` reports.
+Earlier probes and admission failures were moved to a recoverable local
+development-artifact archive during data cleanup. The final raw pilot remains
+in `.agentshell/fifth-batch-live-sandbox-fixed.json`.
 They are not pooled across changing instrumentation or the sandbox fix. One
 earlier admitted-looking pilot lacked successful verification evidence and is
 superseded by the final stricter protocol. Negative and failed attempts were not

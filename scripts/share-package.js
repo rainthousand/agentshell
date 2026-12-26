@@ -301,7 +301,9 @@ After Codex completes and verifies a real task, ask it:
 
 > Please run \`agentshell trial export --verify --rating 5\` in this project and tell me where the exported file is.
 
-Review the exported JSON on the Desktop, then send it to the AgentShell maintainer.
+The default export is \`~/.agentshell/exports/agentshell-trial-<timestamp>.json\`.
+For sharing, choose an explicit destination with \`agentshell trial export --verify --rating 5 --out ./trial-evidence.json\`.
+Review the exported JSON, then send it to the AgentShell maintainer.
 
 ## Try The CLI
 

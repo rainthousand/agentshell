@@ -379,7 +379,10 @@ agentshell dashboard
 ```
 
 After a real Codex task, `agentshell trial export --verify --rating 5` verifies the
-project and creates a small redacted JSON evidence file on the user's Desktop. It includes AgentShell command duration,
+project and creates a small redacted JSON evidence file at
+`~/.agentshell/exports/agentshell-trial-<timestamp>.json` by default. For sharing,
+choose an explicit destination with `agentshell trial export --verify --rating 5 --out ./trial-evidence.json`.
+It includes AgentShell command duration,
 output-token estimates, final verification, and plugin version while omitting logs,
 file contents, paths, user/host names, and environment variables. See
 [Codex Beta Evidence](docs/codex-beta-evidence.md) for the non-developer handoff and

@@ -24,4 +24,7 @@ Dashboard context savings estimate tool output avoided; measured execution time 
 2. Run `agentshell trial export --verify --rating 1-5` immediately after successful verification.
 3. Review the redacted JSON before sharing it.
 
+The default destination is `~/.agentshell/exports/agentshell-trial-<timestamp>.json`.
+For sharing, choose an explicit destination with `agentshell trial export --verify --rating 5 --out ./trial-evidence.json`.
+
 The export is AgentShell telemetry, not complete Codex session accounting. If export is not ready, report its actionable status and suggested commands rather than asking the user to infer missing state.
